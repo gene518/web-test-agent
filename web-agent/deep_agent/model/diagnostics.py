@@ -32,6 +32,7 @@ def collect_model_diagnostics(settings: AppSettings) -> list[dict[str, Any]]:
                 "model": connection.api_model_name,
                 "structured_output_strategy": capabilities.structured_output_strategy,
                 "thinking": connection.thinking,
+                "reasoning_effort": connection.reasoning_effort,
                 "max_input_tokens": capabilities.max_input_tokens,
                 "max_output_tokens": capabilities.max_output_tokens,
                 "has_api_key": bool(connection.api_key),

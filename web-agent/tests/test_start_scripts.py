@@ -166,6 +166,7 @@ class StartScriptEncodingTestCase(unittest.TestCase):
                 "API_KEY",
                 "BASE_URL",
                 "THINKING",
+                "REASONING_EFFORT",
             )
         }
         configured_fields = re.findall(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from langchain.chat_models import init_chat_model
+from deep_agent.model.factory import init_chat_model
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
@@ -21,6 +21,7 @@ from deep_agent.core.runtime_logging import (
     summarize_model_kwargs,
 )
 from deep_agent.model import adapt_chat_model, resolve_model_capabilities
+from deep_agent.model.messages import visible_message_text
 
 
 logger = get_logger(__name__)
@@ -150,8 +151,9 @@ class FinalizerAgent:
         return ""
 
     def _message_to_text(self, message: Any) -> str:
+        """读取模型可见文本供阶段总结使用，避免把 Responses 内部块显示给用户。"""
+
         if isinstance(message, BaseMessage):
-            content = message.content
-        else:
-            content = getattr(message, "content", message)
+            return visible_message_text(message)
+        content = getattr(message, "content", message)
         return content if isinstance(content, str) else str(content)

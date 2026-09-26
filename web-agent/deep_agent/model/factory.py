@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any, Callable
 
+from langchain.chat_models import init_chat_model as init_provider_chat_model
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
@@ -16,8 +17,18 @@ from pydantic import ConfigDict
 
 from deep_agent.model.capabilities import ModelCapabilities
 from deep_agent.model.messages import normalize_messages
+from deep_agent.model.openai_responses import OpenAIResponsesChatModel
 from deep_agent.model.settings import ResolvedModelConnection
 from deep_agent.model.tools import adapt_tool_binding
+
+
+def init_chat_model(**kwargs: Any) -> Any:
+    """为各 Agent 创建模型，统一处理 OpenAI 原生指令和其他供应商入口。"""
+
+    if kwargs.get("model_provider") == "openai" and kwargs.get("use_responses_api") is True:
+        response_kwargs = {key: value for key, value in kwargs.items() if key != "model_provider"}
+        return OpenAIResponsesChatModel(**response_kwargs)
+    return init_provider_chat_model(**kwargs)
 
 
 class ProviderCompatibleChatModel(BaseChatModel):
@@ -163,4 +174,5 @@ def adapt_chat_model(
         connection=connection,
         capabilities=capabilities,
         profile=profile or None,
+        callbacks=model.callbacks,
     )

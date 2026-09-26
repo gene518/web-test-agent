@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Any, Protocol
 
 from deepagents.middleware import FilesystemPermission
-from langchain.chat_models import init_chat_model
+from deep_agent.model.factory import init_chat_model
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import add_messages

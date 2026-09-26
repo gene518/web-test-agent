@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from langchain.chat_models import init_chat_model
+from deep_agent.model.factory import init_chat_model
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph

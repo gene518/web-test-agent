@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from langchain.chat_models import init_chat_model
+from deep_agent.model.factory import init_chat_model
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
@@ -34,6 +34,7 @@ from deep_agent.model import (
     invoke_structured,
     resolve_model_capabilities,
 )
+from deep_agent.model.messages import visible_message_text
 from deep_agent.core.runtime_logging import (
     build_trace_context,
     debug_max_chars,
@@ -423,10 +424,9 @@ class MasterAgent:
         return sum(1 for message in messages if isinstance(message, HumanMessage))
 
     def _message_to_text(self, message: BaseMessage) -> str:
-        """把任意消息内容压成字符串。"""
+        """提取对话文本，供 Master 的回答、摘要和历史整理使用。"""
 
-        content = message.content
-        return content if isinstance(content, str) else str(content)
+        return visible_message_text(message)
 
     def _format_messages(self, messages: Sequence[BaseMessage]) -> str:
         """把消息列表压成摘要模型可读文本。"""

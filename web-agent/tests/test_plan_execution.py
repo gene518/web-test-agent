@@ -108,6 +108,7 @@ class PlanExecutionTestCase(unittest.IsolatedAsyncioTestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root_path = Path(self.temp_dir.name)
         self.settings = AppSettings(
+            _env_file=None,
             default_automation_project_root=str(self.root_path / "projects"),
             specialist_llm=_test_specialist_model(),
         )
@@ -555,6 +556,7 @@ class PlanExecutionTestCase(unittest.IsolatedAsyncioTestCase):
             ),
         )
         settings = AppSettings(
+            _env_file=None,
             default_automation_project_root=str(self.root_path / "projects"),
             specialist_recursion_limit=123,
             specialist_llm=_test_specialist_model(),

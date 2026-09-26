@@ -43,6 +43,9 @@
 - `ask_params` 之后的补参续聊，必须把上一轮 state 至少包含 `agent_type`、`extracted_params`、`missing_params`、`routing_reason` 传回 `Master` 作为上下文；禁止在代码里手工 merge 上一轮参数，再把结果冒充为本轮模型抽取结果。
 - Specialist（Plan / Generator / Healer）保持「Agent 只做静态配置 + 入口」的分层：`*_agent.py` 只承担参数校验、workspace 解析、运行时上下文 prompt、写权限等静态职责；事件流监听、工具状态机、产物抽取等运行期逻辑统一放到同目录下的 `runtime.py` 里（例如 `PlanRuntimeHelper`、`GeneratorRuntimeHelper`、`HealerRuntimeHelper`）。新增 Specialist 时按这个约定命名，避免 Agent 类继续同时承担"配置 + 运行时循环"两件事。
 - Specialist 的运行期输入规范化、workspace 边界校验、浏览器关闭异常识别等共用能力统一放在 `helpers/specialist_helpers/`：使用 `normalize_runtime_text`、`normalize_string_list`、`resolve_workspace_scoped_files`、`bundled_demo_template_dir` 与 `is_expected_browser_close_error`，不要在各 Specialist 中重复实现。
+- OpenAI 通道统一使用 Responses API，即使配置中转站 `BASE_URL` 也不自动降级为 Chat Completions。推理强度由对应角色的 `REASONING_EFFORT` 明确配置，`THINKING` 保持 `auto`；不支持的模型或参数必须通过配置校验或上游错误暴露。
+- Responses 模型历史必须保留推理项、函数调用及工具结果供后续回放；用户展示内容从原始消息生成副本，仅提取可见文本和工具结果。禁止把展示裁剪、脱敏后的副本写回模型历史，或依赖上游响应 ID 替代 LangGraph 的本地上下文。
+- 各 Agent 的模型创建统一经过 `model/factory.py`；OpenAI 初始系统指令在请求副本中转成原生 `instructions`，不要在各 Agent 单独拼接或重复发送这些指令。
 - MCP 工具的业务规则（例如 Playwright 的 `planner_save_plan` 路径校验和缺父目录重试）统一通过 provider 的 `post_process_tool` 钩子实现，不要写到 `MCPToolsManager` 通用编排层里。新增类似需求时，在对应 provider 目录下新建业务包装模块（例如 `tools/playwright/planner_save_plan_wrapper.py`）。
 
 ## 5. 代码可维护性与日志

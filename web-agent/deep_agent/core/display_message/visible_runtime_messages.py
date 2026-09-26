@@ -10,6 +10,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.config import get_stream_writer
+from deep_agent.model.messages import visible_message_text
 
 from .display_messages import normalize_display_delta, sanitize_display_messages
 
@@ -212,7 +213,7 @@ def is_display_worthy_message(message: BaseMessage) -> bool:
     if isinstance(message, ToolMessage):
         return True
     if isinstance(message, AIMessage):
-        return content_has_visible_text(message.content)
+        return bool(visible_message_text(message).strip())
     return False
 
 
@@ -220,25 +221,6 @@ def filter_display_worthy_messages(messages: Sequence[BaseMessage]) -> list[Base
     """过滤出允许进入主时间线的轻量消息列表。"""
 
     return [message for message in messages if is_display_worthy_message(message)]
-
-
-def content_has_visible_text(content: Any) -> bool:
-    """判断消息内容是否包含用户真正需要看到的文本。"""
-
-    if isinstance(content, str):
-        return bool(content.strip())
-
-    if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
-        for block in content:
-            if isinstance(block, str) and block.strip():
-                return True
-            if isinstance(block, Mapping):
-                text = block.get("text")
-                if isinstance(text, str) and text.strip():
-                    return True
-        return False
-
-    return False
 
 
 def message_fingerprint(message: BaseMessage) -> str:

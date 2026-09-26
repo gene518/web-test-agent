@@ -17,7 +17,7 @@ cp deploy/.env.example deploy/.env
 chmod 600 web-agent/.env deploy/.env
 ```
 
-模型地址、模型名和密钥只填入 `web-agent/.env`。H5 监听地址与数据目录填写到 `deploy/.env`，目录初始化命令见部署 README。随后执行：
+模型地址、模型名、密钥以及可选的 LangSmith/Langfuse 观测配置只填入 `web-agent/.env`。H5 监听地址与数据目录填写到 `deploy/.env`，目录初始化命令见部署 README。随后执行：
 
 ```bash
 bash start/container/start-container.sh bootstrap

@@ -8,6 +8,8 @@ from typing import Any
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, convert_to_messages
+from deep_agent.model.messages import visible_message_text
+from deep_agent.model.reasoning import sanitize_reasoning_metadata_for_display
 
 
 DISPLAY_TEXT_CHAR_LIMIT = 12000
@@ -57,9 +59,11 @@ def sanitize_display_messages(messages: Any) -> list[BaseMessage]:
 
 
 def _sanitize_display_message(message: BaseMessage) -> BaseMessage:
+    # 模型原始内容块继续留在执行历史中，展示副本只保留可见文本。
+    display_content = visible_message_text(message) if isinstance(message, AIMessage) else message.content
     updates: dict[str, Any] = {
         "content": _truncate_display_value(
-            message.content,
+            display_content,
             max_string_chars=DISPLAY_TEXT_CHAR_LIMIT,
         )
     }
@@ -73,8 +77,13 @@ def _sanitize_display_message(message: BaseMessage) -> BaseMessage:
 
     additional_kwargs = getattr(message, "additional_kwargs", None)
     if isinstance(additional_kwargs, Mapping) and additional_kwargs:
+        display_kwargs = (
+            sanitize_reasoning_metadata_for_display(additional_kwargs)
+            if isinstance(message, AIMessage)
+            else dict(additional_kwargs)
+        )
         updates["additional_kwargs"] = _truncate_display_value(
-            dict(additional_kwargs),
+            display_kwargs,
             max_string_chars=DISPLAY_TOOL_ARG_CHAR_LIMIT,
         )
 

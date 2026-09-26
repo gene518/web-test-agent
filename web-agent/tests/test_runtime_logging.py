@@ -4,13 +4,41 @@ import json
 import logging
 import unittest
 from types import SimpleNamespace
+from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
 
-from deep_agent.core.runtime_logging import configure_logging, build_trace_context, log_debug_event, log_title, serialize_message, serialize_messages, with_trace_context
+from deep_agent.core.runtime_logging import ModelUsageLoggingCallback, configure_logging, build_trace_context, log_debug_event, log_title, serialize_message, serialize_messages, with_trace_context
 
 
 class RuntimeLoggingTestCase(unittest.TestCase):
+    def test_model_usage_log_distinguishes_zero_cache_from_missing_field(self) -> None:
+        callback = ModelUsageLoggingCallback(role="master", model_name="gpt-5.6-terra")
+
+        def emit(usage_metadata):  # noqa: ANN001
+            result = LLMResult(
+                generations=[
+                    [ChatGeneration(message=AIMessage(content="OK", usage_metadata=usage_metadata))]
+                ]
+            )
+            with self.assertLogs("deep_agent.core.runtime_logging", level="INFO") as captured:
+                callback.on_llm_end(result, run_id=uuid4())
+            return captured.output[0]
+
+        zero_cache = emit(
+            {"input_tokens": 100, "output_tokens": 2, "total_tokens": 102,
+             "input_token_details": {"cache_read": 0}}
+        )
+        missing_cache = emit(
+            {"input_tokens": 100, "output_tokens": 2, "total_tokens": 102}
+        )
+
+        self.assertIn("cache_read_tokens=0", zero_cache)
+        self.assertIn("cache_status=available", zero_cache)
+        self.assertIn("cache_read_tokens=None", missing_cache)
+        self.assertIn("cache_status=missing", missing_cache)
+
     def test_configure_logging_suppresses_watchfiles_change_noise(self) -> None:
         watchfiles_logger = logging.getLogger("watchfiles.main")
         original_level = watchfiles_logger.level

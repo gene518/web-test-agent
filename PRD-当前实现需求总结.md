@@ -178,8 +178,10 @@ Web AutoTest Agent 是一个面向 Web 自动化测试场景的多阶段智能�
 - Playwright Test MCP 工具按阶段白名单精确暴露。
 - MCP 会话按 server 和 workspace 复用，减少重复连接。
 - 工具错误会被包装为模型可见的结构化结果，便于模型调整策略。
+- GPT 的 OpenAI 通道使用 Responses API，Master 和 Specialist 分别配置推理强度；模型工厂把初始系统文本放入原生 `instructions`，避免中转站重复注入指令。模型历史保留工具与推理项供后续调用，展示时间线只输出可见文本。请求使用 `store=false`，不依赖上游响应 ID 续聊。
 - Specialist 内置文件工具被限制在当前项目目录内，并屏蔽 `node_modules`、`test-results` 和大体积调试产物。
-- 日志覆盖配置加载、图构建、模型初始化、节点入参、节点出参、路由、MCP 连接、工具事件和关键完成事件。
+- 日志覆盖配置加载、图构建、模型初始化、模型 token 与缓存读取量、节点入参、节点出参、路由、MCP 连接、工具事件和关键完成事件。
+- Langfuse Cloud 作为可选后端观测通道，覆盖主图、标题图和定时执行图，可与 LangSmith 并行；按 LangGraph `thread_id` 聚合会话。默认只发送链路与用量，正文需单独启用并在导出副本中遮盖凭据，平台故障不阻断测试任务。
 
 ### 5.6 启动与部署入口
 

@@ -58,13 +58,25 @@ export function normalizeMessage(value: unknown): CanonicalMessage | null {
   return { ...value, type, content } as CanonicalMessage;
 }
 
-export function messageText(message: Pick<Message, "content">): string {
+// 时间线只渲染模型可见文本；工具结果允许保留结构化数据供排查失败。
+export function messageText(message: Pick<Message, "content"> & { type?: string }): string {
   if (typeof message.content === "string") return message.content;
   if (!Array.isArray(message.content)) return "";
   return message.content
     .map((block) => {
-      if ("text" in block && typeof block.text === "string") return block.text;
-      return isRecord(block) ? JSON.stringify(block) : String(block);
+      if (typeof block === "string") return block;
+      if (!isRecord(block)) return "";
+      const contentBlock = block as RecordValue;
+      const blockType = contentBlock.type;
+      if (blockType === "text" || blockType === "output_text") {
+        const blockText = contentBlock.text;
+        return typeof blockText === "string" ? blockText : "";
+      }
+      if (blockType === "refusal") {
+        return typeof contentBlock.refusal === "string" ? contentBlock.refusal : "";
+      }
+      if (message.type === "tool") return JSON.stringify(contentBlock);
+      return "";
     })
     .filter(Boolean)
     .join("\n");

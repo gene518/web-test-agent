@@ -13,6 +13,34 @@ class FakeCommand:
 
 
 class VisibleRuntimeMessagesTestCase(unittest.TestCase):
+    def test_collector_keeps_refusal_text_without_reasoning_blocks(self) -> None:
+        collector = VisibleTranscriptCollector()
+        messages = collector.consume_event({
+            "event": "on_chat_model_end",
+            "data": {"output": AIMessage(content=[
+                {"type": "reasoning", "encrypted_content": "internal-value"},
+                {"type": "refusal", "refusal": "无法执行该请求。"},
+            ])},
+        })
+        self.assertEqual(len(messages), 1)
+        displayed = sanitize_display_messages(messages)
+        self.assertEqual(displayed[0].content, "无法执行该请求。")
+
+    def test_display_copy_hides_responses_reasoning_and_keeps_model_history(self) -> None:
+        raw_message = AIMessage(
+            content=[
+                {"type": "reasoning", "summary": [{"text": "内部推理"}]},
+                {"type": "text", "text": "可见回答"},
+            ],
+            additional_kwargs={"reasoning_content": "内部推理"},
+        )
+
+        displayed = sanitize_display_messages([raw_message])[0]
+
+        self.assertEqual(displayed.content, "可见回答")
+        self.assertNotIn("reasoning_content", displayed.additional_kwargs)
+        self.assertEqual(len(raw_message.content), 2)
+
     def test_collector_extracts_messages_from_stream_and_command_updates(self) -> None:
         collector = VisibleTranscriptCollector()
 

@@ -7,6 +7,10 @@ import logging
 import os
 from collections.abc import Mapping, Sequence
 from typing import Any
+from uuid import UUID
+
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.outputs import LLMResult
 
 
 _LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
@@ -49,6 +53,58 @@ def get_logger(name: str) -> logging.Logger:
     """返回模块级日志对象。"""
 
     return logging.getLogger(name)
+
+
+class ModelUsageLoggingCallback(BaseCallbackHandler):
+    """在底层模型结束时记录 token 用量，供后端排查缓存和调用成本。"""
+
+    def __init__(self, *, role: str, model_name: str) -> None:
+        """保存模型角色和名称，供各模型实例的结束回调标识用量来源。"""
+
+        self.role = role
+        self.model_name = model_name
+
+    def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs: Any) -> None:
+        """从 LangChain 结果提取真实用量，供后台日志区分零命中和字段缺失。"""
+
+        generation = next(
+            (items[0] for items in response.generations if items), None
+        )
+        message = getattr(generation, "message", None)
+        usage = getattr(message, "usage_metadata", None)
+        if not isinstance(usage, Mapping):
+            usage = None
+        cache_read = _usage_detail_total(
+            usage, "input_token_details", ("cache_read", "priority_cache_read", "flex_cache_read")
+        )
+        reasoning_tokens = _usage_detail_total(
+            usage, "output_token_details", ("reasoning", "priority_reasoning", "flex_reasoning")
+        )
+        get_logger(__name__).info(
+            "%s role=%s model=%s run_id=%s input_tokens=%s output_tokens=%s cache_read_tokens=%s reasoning_tokens=%s usage_status=%s cache_status=%s",
+            log_title("模型", "缓存统计"),
+            self.role,
+            self.model_name,
+            run_id,
+            usage.get("input_tokens") if usage else None,
+            usage.get("output_tokens") if usage else None,
+            cache_read,
+            reasoning_tokens,
+            "available" if usage else "missing",
+            "available" if cache_read is not None else "missing",
+        )
+
+
+def _usage_detail_total(
+    usage: Mapping[str, Any] | None, field: str, keys: tuple[str, ...]
+) -> int | None:
+    """合并 LangChain 不同服务档位的细项，供缓存日志保留缺失和零值的差异。"""
+
+    details = usage.get(field) if usage is not None else None
+    if not isinstance(details, Mapping):
+        return None
+    values = [details[key] for key in keys if isinstance(details.get(key), int)]
+    return sum(values) if values else None
 
 
 def _configure_noisy_external_loggers() -> None:
@@ -166,6 +222,8 @@ def summarize_settings(settings: Any) -> dict[str, Any]:
         "playwright_test_package": getattr(settings, "playwright_test_package", None),
         "langsmith_project": getattr(settings, "langsmith_project", None),
         "langsmith_tracing": getattr(settings, "langsmith_tracing", None),
+        "langfuse_enabled": getattr(settings, "langfuse_enabled", None),
+        "langfuse_capture_content": getattr(settings, "langfuse_capture_content", None),
         "log_level": getattr(settings, "log_level", None),
         "agent_debug_trace": getattr(settings, "agent_debug_trace", None),
         "agent_debug_full_messages": getattr(settings, "agent_debug_full_messages", None),
@@ -181,6 +239,7 @@ def _summarize_model_connection_settings(connection: Any) -> dict[str, Any]:
         "channel": getattr(connection, "channel", None),
         "model": getattr(connection, "model", None),
         "thinking": getattr(connection, "thinking", None),
+        "reasoning_effort": getattr(connection, "reasoning_effort", None),
         "has_api_key": bool(getattr(connection, "api_key", None)),
         "has_base_url": bool(getattr(connection, "base_url", None)),
     }
@@ -196,6 +255,13 @@ def summarize_model_kwargs(model_kwargs: Mapping[str, Any]) -> dict[str, Any]:
         "stream_chunk_timeout": model_kwargs.get("stream_chunk_timeout"),
         "max_retries": model_kwargs.get("max_retries"),
         "use_responses_api": model_kwargs.get("use_responses_api"),
+        "output_version": model_kwargs.get("output_version"),
+        "store": model_kwargs.get("store"),
+        "reasoning_effort": (
+            model_kwargs.get("reasoning", {}).get("effort")
+            if isinstance(model_kwargs.get("reasoning"), Mapping)
+            else None
+        ),
         "enable_thinking": (
             model_kwargs.get("extra_body", {}).get("enable_thinking")
             if isinstance(model_kwargs.get("extra_body"), Mapping)

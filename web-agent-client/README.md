@@ -162,6 +162,8 @@ cargo check --locked
 E2E_REAL_BACKEND=1 pnpm test:e2e
 ```
 
+真实续聊测试自动创建含旧 Chat 工具消息的独立会话，仅向测试页面暴露该会话，完成后删除。它会调用 `.env` 中配置的真实模型，并验证 Responses 文本在桌面和手机尺寸下的显示，截图保存在 `test-results/`。模型推理块和内部函数项不作为消息正文展示；工具调用及结果仍由原有工具面板展示。
+
 macOS 构建：
 
 ```bash

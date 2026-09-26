@@ -261,6 +261,29 @@ class SpecialistRuntimeTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(kwargs["use_responses_api"])
         self.assertNotIn("extra_body", kwargs)
 
+    def test_official_openai_relay_uses_responses_and_local_history(self) -> None:
+        settings = AppSettings(
+            _env_file=None,
+            master_llm={
+                "family": "openai",
+                "channel": "openai",
+                "model": "gpt-5.6-terra",
+                "base_url": "https://gateway.example.test/v1",
+                "reasoning_effort": "medium",
+            },
+        )
+
+        kwargs = settings.build_model_kwargs(role="master")
+
+        self.assertTrue(kwargs["use_responses_api"])
+        self.assertEqual(kwargs["output_version"], "responses/v1")
+        self.assertIs(kwargs["store"], False)
+        self.assertEqual(kwargs["reasoning"], {"effort": "medium"})
+        self.assertEqual(kwargs["include"], ["reasoning.encrypted_content"])
+        self.assertNotIn("use_previous_response_id", kwargs)
+        self.assertNotIn("stream_usage", kwargs)
+        self.assertEqual(len(kwargs["callbacks"]), 1)
+
     def test_specialist_agent_uses_configured_model_instance(self) -> None:
         settings = AppSettings(
             _env_file=None,

@@ -114,6 +114,8 @@ web-test-agent/  # 仓库根目录。
 │   │   │   ├── autotest_project_directory.py  # 自动化工程目录解析与内置 demo 模板复制。
 │   │   │   ├── cancellation.py  # LangGraph 用户取消信号识别。
 │   │   │   ├── local_runtime_cleanup.py  # 本地 in-memory runtime 启动清理。
+│   │   │   ├── langfuse_tracing.py  # 三个公开图的 Langfuse 回调与 SDK 生命周期。
+│   │   │   ├── langfuse_privacy.py  # Langfuse 导出副本的内容和凭据过滤。
 │   │   │   ├── runtime_logging.py  # 统一日志格式、状态摘要和敏感信息截断。
 │   │   │   ├── model_message_history.py  # 修复发给模型的工具调用与工具结果消息链。
 │   │   │   └── display_message/  # 用户可见消息提取、去重和汇总逻辑。
@@ -149,6 +151,7 @@ web-test-agent/  # 仓库根目录。
 ### 3.1 服务端核心类与职责
 
 - 入口与状态：`AppSettings` 负责统一环境变量和运行配置，`WorkflowState` 负责统一 LangGraph 全局状态，`build_web_autotest_agent_workflow()` 负责组装整个服务端主图。
+- 运行追踪：`LangfuseTracing` 在 `app.py` 为主图、标题图和定时执行图挂载 Langfuse CallbackHandler；LangSmith 可独立启用。`LangfusePrivacyFilter` 只处理发送副本，默认不上传对话和工具正文。
 - Master 路由层：`MasterAgent`、`IntentClassification`、`IntentJudgeNode`、`ResolveStageFilesNode` 和 `CompleteParamsNode` 共同完成意图识别、缺参补全和阶段切换；`FinalizerAgent` 与配置化 `FinalizeStageNode` 位于 `agent/finalizer/`，分别在 Plan、Generator、Healer、Scheduler 实际结束后执行一次阶段收尾，Master 和 General 不经过该节点。
 - Specialist 执行层：`BaseAgent` 定义统一执行接口，`BaseSpecialistAgent` 负责 Plan、Generator、Healer 三类阶段的公共执行骨架；`SpecialistRuntimeConfig`、`SpecialistExecutionContext` 和三个 `Mixin`（workspace、display、logging）负责运行时配置、目录权限、消息展示和日志处理。
 - Specialist 分层约定：`*_agent.py` 只承担"阶段配置 + 参数校验 + workspace 解析 + prompt + 写权限"这类静态职责；事件流监听、工具状态机、产物抽取等运行期逻辑放在同目录下的 `runtime.py`（`PlanRuntimeHelper` / `GeneratorRuntimeHelper` / `HealerRuntimeHelper`）里，分层方式与 Master 的 `master_agent.py + master_graph.py + nodes/*.py` 保持一致。
@@ -287,6 +290,7 @@ bash start/container/start-container.sh logs
 - Plan 计划：`test_case/aaaplanning_{plan-name}/aaa_{plan-name}.md`。
 - Generator 脚本：`test_case/{plan-name}/*.spec.ts`，同目录保留测试计划。
 - 后端日志：桌面源码启动时为 `start/desktop/logs/backend.log`；Windows 便携包为 `data/logs/backend.log`。
+- GPT 模型：`model/factory.py` 统一创建模型；OpenAI 通道使用 `OpenAIResponsesChatModel` 将初始系统文本放入 Responses 原生 `instructions`。推理强度由 `MASTER_LLM__REASONING_EFFORT` 和 `SPECIALIST_LLM__REASONING_EFFORT` 控制，当前模板均为 `medium`。模型历史保留工具与推理项，客户端时间线只展示可见文本和工具结果；后台通过 `【模型@@缓存统计】` 记录用量。
 - Scheduler 默认配置：`web-agent/scheduler_tasks.json`。
 
 当参数中使用相对 `project_dir` 时，后端会相对自动化根目录解析；`project_name` 只允许单个安全目录名。Scheduler 的 `test_root_dir` 和 `locations` 必须是项目内相对路径，不允许 `..`、符号链接逃逸或 glob。

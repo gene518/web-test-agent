@@ -63,8 +63,8 @@ cp web-agent/.env.example web-agent/.env
 
 | 分组 | 变量 | 用途 |
 | --- | --- | --- |
-| 模型 | `MASTER_LLM__*` | Master 的 family、channel、model、API Key、Base URL 和 thinking |
-| 模型 | `SPECIALIST_LLM__*` | Plan、Generator、Healer 共用的独立六字段配置 |
+| 模型 | `MASTER_LLM__*` | Master 的 family、channel、model、API Key、Base URL、thinking 和 Responses 推理强度 |
+| 模型 | `SPECIALIST_LLM__*` | Plan、Generator、Healer 共用的独立模型配置；OpenAI 通道使用 Responses |
 | 运行时 | `MAX_CONVERSATION_TURNS` | Master 对话保留轮数 |
 | 运行时 | `LLM_TIMEOUT_SECONDS` | 单次模型调用超时秒数 |
 | 运行时 | `SPECIALIST_RECURSION_LIMIT` | Specialist LangGraph 递归步数上限 |
@@ -82,25 +82,53 @@ cp web-agent/.env.example web-agent/.env
 | 日志 | `LOG_LEVEL` | Python 日志级别 |
 | 调试 | `AGENT_DEBUG_TRACE` / `AGENT_DEBUG_FULL_MESSAGES` | 本地深度日志；后者可包含敏感对话，仅用于受控调试 |
 | LangSmith | `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` / `LANGSMITH_TRACING` | 可选的运行轨迹上报 |
+| Langfuse | `LANGFUSE_ENABLED` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | 可选的 Cloud 轨迹上报，与 LangSmith 独立 |
+| Langfuse | `LANGFUSE_CAPTURE_CONTENT` | 默认 `false`，仅发送链路、模型用量和安全元数据；设为 `true` 才发送经过凭据遮盖的正文 |
 
-模型配置使用 Pydantic 的 `__` 分隔符。Master 与 Specialist 不会互相继承或回退；两组的 `FAMILY`、`CHANNEL` 和 `MODEL` 都必须显式填写，`API_KEY` 和 `BASE_URL` 可按模型服务要求留空。`MODEL` 只填服务端的真实模型 ID，不支持 `openai:` 或 `anthropic:` 前缀。
+模型配置使用 Pydantic 的 `__` 分隔符。Master 与 Specialist 不会互相继承或回退；两组的 `FAMILY`、`CHANNEL` 和 `MODEL` 都必须显式填写，`API_KEY` 和 `BASE_URL` 可按模型服务要求留空。`MODEL` 只填服务端的真实模型 ID，不支持 `openai:` 或 `anthropic:` 前缀。`CHANNEL=openai` 时使用 Responses API、`store=false` 和本地消息回放；`REASONING_EFFORT` 控制 GPT 推理强度，支持 `none`、`low`、`medium`、`high`、`xhigh`、`max`。
 
 `FAMILY` 可选 `openai`、`qwen`、`minimax`、`glm`、`generic`；`CHANNEL` 可选 `openai`、`dashscope_openai`、`minimax_openai`、`minimax_anthropic`、`zhipu_openai`、`generic_openai`、`generic_anthropic`，且必须与 family 匹配。`THINKING` 可选 `auto`、`enabled`、`disabled`，默认为 `auto`。例如：
 
 ```dotenv
-MASTER_LLM__FAMILY=generic
-MASTER_LLM__CHANNEL=generic_openai
+MASTER_LLM__FAMILY=openai
+MASTER_LLM__CHANNEL=openai
 MASTER_LLM__MODEL=gpt-5.6-terra
 MASTER_LLM__API_KEY=
 MASTER_LLM__BASE_URL=
-MASTER_LLM__THINKING=disabled
+MASTER_LLM__THINKING=auto
+MASTER_LLM__REASONING_EFFORT=medium
 
-SPECIALIST_LLM__FAMILY=generic
-SPECIALIST_LLM__CHANNEL=generic_openai
+SPECIALIST_LLM__FAMILY=openai
+SPECIALIST_LLM__CHANNEL=openai
 SPECIALIST_LLM__MODEL=gpt-5.6-terra
 SPECIALIST_LLM__API_KEY=
 SPECIALIST_LLM__BASE_URL=
-SPECIALIST_LLM__THINKING=disabled
+SPECIALIST_LLM__THINKING=auto
+SPECIALIST_LLM__REASONING_EFFORT=medium
+```
+
+OpenAI 通道要求 `THINKING=auto`，使用 `REASONING_EFFORT` 控制实际推理强度；省略该字段时由上游采用模型默认值。其他通道的 `REASONING_EFFORT` 必须留空。具体模型是否接受某个强度以上游能力为准，接口错误不会触发自动降级到 Chat Completions。经 sub2api 接入时 `BASE_URL` 仍填写其 `/v1` 地址，模型 ID 必须是该账号实际支持的 ID。
+
+Responses 使用 `store=false`、`include=["reasoning.encrypted_content"]` 和完整消息回放，不使用 `previous_response_id`。LangChain 负责把旧 Chat 消息转成 Responses 输入项；阶段内推理与工具项保留在模型历史，阶段间仍按现有产物与摘要传递。展示副本只提取文本和拒绝说明，工具结果单独展示，不将展示裁剪写回模型历史。
+
+模型工厂统一创建 `OpenAIResponsesChatModel`，把请求开头连续的 system/developer 文本原样放入原生 `instructions`；后续历史和工具项仍放在 `input`。这能避免部分 sub2api/Codex 路径因缺少 `instructions` 而额外注入默认提示词。转换只作用于请求副本，不修改 Agent 提示词文件或 checkpoint；调用方显式传入的 `instructions` 不被覆盖。
+
+`【模型@@缓存统计】` 在普通调用、结构化调用和流式调用结束时记录角色、调用 ID、输入/输出 token、缓存读取和推理 token。`cache_status=missing` 表示没有收到缓存细项，不能当作零命中；`cache_read_tokens=0 cache_status=available` 才表示上游报告了零读取。日志不据此估算中转站账单。Responses 的用量来自完成事件，不发送 Chat 专用的 `stream_options.include_usage`。
+
+### Langfuse Cloud 追踪
+
+在 Langfuse Cloud 创建项目后，从该项目设置取得 Public Key、Secret Key 和所属区域的 Base URL，在 `web-agent/.env` 中填写并设 `LANGFUSE_ENABLED=true`。`LANGFUSE_BASE_URL` 必须是完整 HTTPS 地址，例如 `https://us.cloud.langfuse.com`；本地和容器均从同一 `.env` 读取。现有 `LANGSMITH_*` 不需要关闭，两套追踪各自上报。
+
+LangGraph Server 导出的主图、线程标题图和定时执行图都挂有 Langfuse 回调。单次图运行是一条 trace，LangGraph `thread_id` 映射到 Langfuse `session_id`；模型、工具和图节点作为子 observation。运行失败、取消或补参中断不改变原图处理。SDK 后台批量发送，服务正常退出时排空队列；Langfuse 网络故障不作为业务失败。Langfuse Cloud 密钥只传入 Agent 进程，不传入 Web 或 Scheduler 容器。
+
+默认 `LANGFUSE_CAPTURE_CONTENT=false`：只上传安全链路字段、模型名、token 与费用字段，提示词、对话、工具输入输出和错误详情不会上传；多媒体自动上传也被禁用。设为 `true` 后才上传内容，代码会遮盖已配置的密钥及常见凭据字段，但仍需自行确认被测网页与测试数据是否允许离开本机或服务器。LangSmith 原有采集设置不受此开关控制。
+
+配置后重启后端，先核对 `【初始化@@Langfuse】` 日志，再执行一次普通问答和一次 Plan，分别在 Langfuse Traces 中查看同一 `session_id` 下的模型与工具记录。启用但缺少任一密钥或 HTTPS 地址时，配置加载会直接报错；没有 Cloud 密钥时保持默认关闭即可运行。Langfuse 以 trace、observation、score 分别计费，密集工具调用应在 Cloud Usage 面板观察月度用量。
+
+只验证 Cloud 凭据是否可用时，可从 `web-agent/` 执行以下命令；仅输出布尔值，不输出密钥：
+
+```bash
+uv run python -c 'from deep_agent.core.config import load_project_env_file; load_project_env_file(); from langfuse import get_client; print(get_client().auth_check())'
 ```
 
 ## 启动 LangGraph 后端

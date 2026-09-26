@@ -21,6 +21,10 @@ def test_compose_has_three_services_and_scoped_runtime_mounts() -> None:
     assert "name: web-test-agent-langgraph-state" in compose
     assert "MASTER_LLM__API_KEY" not in scheduler_section
     assert "SPECIALIST_LLM__API_KEY" not in scheduler_section
+    assert "LANGFUSE_SECRET_KEY" in agent_section
+    assert "LANGFUSE_SECRET_KEY" not in scheduler_section
+    assert "LANGFUSE_SECRET_KEY" not in web_section
+    assert "LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}" in agent_section
     assert "com.web-test-agent.group: core-runtime" in agent_section
     assert "com.web-test-agent.group: core-runtime" in scheduler_section
     assert "com.web-test-agent.group: access-entry" in web_section

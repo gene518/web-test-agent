@@ -1156,26 +1156,57 @@ test("long timelines load older turns without losing the anchor and can return t
   ))).toBeLessThanOrEqual(1);
 });
 
-historyTest("a selected historical conversation can continue", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByText("已连接", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /工具展示开关验证/ }).click();
-  await expect(page.locator(".conversation-heading strong")).toHaveText("工具展示开关验证");
+historyTest("a selected historical conversation can continue", async ({ page, request }, testInfo) => {
+  test.setTimeout(240_000);
+  page.setDefaultTimeout(15_000);
+  const title = `历史续聊回归 ${Date.now()}`;
+  // 每次创建独立旧格式会话，避免测试依赖或修改使用者原有的历史记录。
+  const created = await request.post("/api/langgraph/threads", {
+    data: {
+      metadata: { graph_id: "web-autotest-agent", responses_migration_probe: true },
+      supersteps: [{ updates: [{ as_node: "__start__", values: {
+        thread_title: title,
+        messages: [
+          { type: "human", id: "old-human", content: title },
+          { type: "ai", id: "old-call", content: "", tool_calls: [
+            { id: "old-call-id", name: "browser_snapshot", args: {}, type: "tool_call" },
+          ] },
+          { type: "tool", id: "old-tool", tool_call_id: "old-call-id", content: "旧页面检查已完成" },
+          { type: "ai", id: "old-answer", content: "已完成页面检查。" },
+        ],
+      } }] }],
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const { thread_id: threadId } = await created.json();
+  try {
+    // 列表只暴露本测试的会话，防止客户端触发其他历史标题的自动回填。
+    await page.route("**/api/langgraph/threads/search", async (route) => {
+      const response = await route.fetch();
+      const threads = await response.json();
+      await route.fulfill({ response, json: threads.filter((thread: { thread_id: string }) => thread.thread_id === threadId) });
+    });
+    await page.goto("/");
+    await expect(page.getByText("已连接", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: new RegExp(title) }).click();
+    await expect(page.locator(".conversation-heading strong")).toHaveText(title);
 
-  const verificationToken = `UI 历史续聊验证 ${Date.now()}`;
-  const composer = page.getByRole("textbox", { name: "对话输入框" });
-  await composer.fill(`请只回复“${verificationToken}”，不要调用工具。`);
-  await page.getByTitle("发送").click();
-
-  await expect(page.locator(".timeline-ai .message-content").filter({ hasText: verificationToken })).toBeVisible({
-    timeout: 180_000,
-  });
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.locator(".conversation-heading span")).toHaveText("Web 自动化测试 Agent", {
-    timeout: 30_000,
-  });
-  await expect(page.getByRole("button", { name: "取消任务" })).toHaveCount(0);
-  await expect(page.locator(".thread-item.selected .thread-copy span")).not.toHaveText("正在运行", {
-    timeout: 30_000,
-  });
+    const verificationToken = `UI 历史续聊验证 ${Date.now()}`;
+    await page.getByRole("textbox", { name: "对话输入框" }).fill(`请只回复“${verificationToken}”，不要调用工具。`);
+    await page.getByTitle("发送").click();
+    const answer = page.locator(".timeline-ai .message-content").filter({ hasText: verificationToken });
+    await expect(answer).toBeVisible({ timeout: 180_000 });
+    await expect(answer).not.toContainText("encrypted_content");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "取消任务" })).toHaveCount(0);
+    await expect(page.locator(".thread-item.selected .thread-copy span")).not.toHaveText("正在运行");
+    await page.screenshot({ path: testInfo.outputPath("responses-history-desktop.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(".sidebar")).not.toBeInViewport();
+    await expect(answer).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("responses-history-mobile.png") });
+  } finally {
+    const removed = await request.delete(`/api/langgraph/threads/${threadId}`);
+    expect(removed.ok()).toBeTruthy();
+  }
 });

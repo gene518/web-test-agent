@@ -55,7 +55,7 @@ curl -fsS https://tencent.geneecho.top/health
 curl -fsS https://tencent.geneecho.top/api/langgraph/info
 ```
 
-2026-09-06，Master 和 Specialist 均切换为 `gpt-5.6-terra`，已从运行容器验证真实模型响应、JSON 输出和工具调用续接。模型凭据仅保留在 `web-agent/.env` 与 Agent 容器环境中，不在文档中记录。
+2026-09-06，Master 和 Specialist 均切换为 `gpt-5.6-terra`，已从运行容器验证真实模型响应、JSON 输出和工具调用续接。该记录仅表示当时容器的验证结果；当前源码配置以 `web-agent/.env` 为准，配置变更需要重新部署后验证。模型凭据仅保留在 `web-agent/.env` 与 Agent 容器环境中，不在文档中记录。
 
 ## 首次启动
 
@@ -81,9 +81,9 @@ echo "CONFIG_HOST_PATH=$deploy_dir/data/config"
 
 ```
 
-模型连接只在 `web-agent/.env` 中配置。Master 和 Specialist 各自保留完整的 family、channel、model、API key、base URL 和 thinking 字段；两者可以使用同一服务和密钥。
+模型连接与 LangSmith/Langfuse 观测配置只在 `web-agent/.env` 中维护。Master 和 Specialist 各自保留完整的 family、channel、model、API key、base URL 和 thinking 字段；两者可以使用同一服务和密钥。`LANGSMITH_TRACING` 不再由 Compose 固定关闭；`LANGFUSE_ENABLED=true` 时，Compose 仅把 Langfuse 凭据传给 Agent 容器，Scheduler 仍通过 LangGraph API 执行独立图，无需持有观测密钥。
 
-仅修改模型配置后，在仓库根目录执行 `bash start/container/start-container.sh up`，Compose 会重新创建配置变化的 Agent 容器并等待健康检查；直接执行 `docker compose restart` 不会重新读取环境变量。同步维护脱敏的 `web-agent/.env.example`，并核对新容器实际加载的模型名和真实模型响应。
+修改模型或观测配置后，在仓库根目录执行 `bash start/container/start-container.sh up`，Compose 会重新创建配置变化的 Agent 容器并等待健康检查；直接执行 `docker compose restart` 不会重新读取环境变量。同步维护脱敏的 `web-agent/.env.example`，并核对新容器实际加载的模型名、Langfuse 初始化日志和真实模型响应。Cloud 端的 trace 需要在填入项目密钥后再核验。
 
 `deploy/.env` 只需要配置：
 
@@ -91,7 +91,7 @@ echo "CONFIG_HOST_PATH=$deploy_dir/data/config"
 - `PROJECTS_HOST_PATH`：测试工程、脚本和报告的宿主机绝对路径。
 - `CONFIG_HOST_PATH`：Scheduler 配置的宿主机绝对路径。
 
-Compose 只把模型连接传入 Agent；Scheduler 获得运行所需的非密钥配置，并通过内部地址 `http://agent:2024` 创建监控对话。两份配置文件仅用于 Compose 插值，不作为广域 `env_file` 注入。
+Compose 只把模型连接和观测凭据传入 Agent；Scheduler 获得运行所需的非密钥配置，并通过内部地址 `http://agent:2024` 创建监控对话。两份配置文件仅用于 Compose 插值，不作为广域 `env_file` 注入。
 
 两份 `.env` 必须保持 `0600`。`PROJECTS_HOST_PATH` 必须允许 UID 1001 读写，`CONFIG_HOST_PATH` 由 Agent 读写、Scheduler 只读挂载；否则生成脚本、报告或定时配置会失败。
 

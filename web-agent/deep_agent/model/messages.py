@@ -10,6 +10,23 @@ from langchain_core.messages import BaseMessage, SystemMessage
 from deep_agent.model.capabilities import ModelCapabilities
 
 
+def visible_message_text(message: BaseMessage) -> str:
+    """提取模型消息中的可见文本，供 Master 和 Finalizer 生成用户回答。"""
+
+    if isinstance(message.content, str):
+        return message.content
+    # 拒绝说明也是用户可见结果；推理项和函数项继续留在原始消息中供回放。
+    parts: list[str] = []
+    for block in message.content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif block.get("type") in {"text", "output_text", "refusal"}:
+            value = block.get("refusal") if block.get("type") == "refusal" else block.get("text")
+            if isinstance(value, str):
+                parts.append(value)
+    return "\n".join(parts)
+
+
 def normalize_messages(
     messages: Sequence[BaseMessage],
     capabilities: ModelCapabilities,

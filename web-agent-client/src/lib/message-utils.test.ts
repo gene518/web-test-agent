@@ -5,12 +5,39 @@ import {
   conversationMessages,
   historicalConversationMessages,
   mergeMessages,
+  messageText,
+  normalizeMessage,
   summarizeThreadTitle,
   threadTitle,
 } from "./message-utils";
 import type { AgentState } from "./types";
 
 describe("message normalization", () => {
+  it("renders only response text blocks", () => {
+    const message = normalizeMessage({
+      type: "ai",
+      content: [
+        { type: "reasoning", summary: [{ text: "internal" }] },
+        { type: "function_call", name: "read_file", arguments: "{}" },
+        { type: "text", text: "Visible answer" },
+      ],
+    });
+
+    expect(message).not.toBeNull();
+    expect(messageText(message!)).toBe("Visible answer");
+  });
+
+  it("keeps refusal explanations and structured tool results visible", () => {
+    const refusal = normalizeMessage({
+      type: "ai", content: [{ type: "refusal", refusal: "无法执行该请求。" }],
+    });
+    const toolResult = normalizeMessage({
+      type: "tool", content: [{ type: "json", value: { passed: false } }],
+    });
+    expect(messageText(refusal!)).toBe("无法执行该请求。");
+    expect(messageText(toolResult!)).toContain('"passed":false');
+  });
+
   it("normalizes aliases and replaces partial messages with richer versions", () => {
     const messages = mergeMessages(
       [{ id: "a", type: "AIMessage", content: "部" }],

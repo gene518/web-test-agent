@@ -229,7 +229,6 @@ class ProjectEnvLoadingTestCase(unittest.TestCase):
 
     def test_role_model_config_rejects_removed_override_fields(self) -> None:
         removed_fields = {
-            "reasoning_effort": "max",
             "context_window": 100_000,
             "max_output_tokens": 10_000,
             "timeout_seconds": 30,
@@ -249,6 +248,51 @@ class ProjectEnvLoadingTestCase(unittest.TestCase):
                             field_name: value,
                         },
                     )
+
+    def test_reasoning_effort_only_applies_to_openai_responses(self) -> None:
+        settings = AppSettings(
+            _env_file=None,
+            master_llm={
+                "family": "openai",
+                "channel": "openai",
+                "model": "gpt-5.6-terra",
+                "reasoning_effort": "high",
+            },
+        )
+        self.assertEqual(
+            settings.resolve_model_connection("master").reasoning_effort, "high"
+        )
+
+        other_provider = AppSettings(
+            _env_file=None,
+            master_llm={
+                "family": "generic",
+                "channel": "generic_openai",
+                "model": "custom-model",
+                "reasoning_effort": "high",
+            },
+        )
+        with self.assertRaises(ModelConfigurationError):
+            other_provider.resolve_model_connection("master")
+
+    def test_openai_thinking_switch_cannot_be_silently_ignored(self) -> None:
+        settings = AppSettings(_env_file=None, master_llm={
+            "family": "openai", "channel": "openai", "model": "gpt-5.6-terra",
+            "thinking": "disabled", "reasoning_effort": "medium",
+        })
+        with self.assertRaisesRegex(ModelConfigurationError, "THINKING"):
+            settings.resolve_model_connection("master")
+
+    def test_openai_reasoning_effort_loads_independently_from_env(self) -> None:
+        with patch.dict(os.environ, {
+            "MASTER_LLM__FAMILY": "openai", "MASTER_LLM__CHANNEL": "openai",
+            "MASTER_LLM__MODEL": "gpt-5.6-terra", "MASTER_LLM__REASONING_EFFORT": "low",
+            "SPECIALIST_LLM__FAMILY": "openai", "SPECIALIST_LLM__CHANNEL": "openai",
+            "SPECIALIST_LLM__MODEL": "gpt-5.6-terra", "SPECIALIST_LLM__REASONING_EFFORT": "medium",
+        }, clear=True):
+            settings = AppSettings(_env_file=None)
+        self.assertEqual(settings.build_model_kwargs("master")["reasoning"], {"effort": "low"})
+        self.assertEqual(settings.build_model_kwargs("specialist")["reasoning"], {"effort": "medium"})
 
     def test_load_project_env_file_reads_utf8_and_preserves_existing_env(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

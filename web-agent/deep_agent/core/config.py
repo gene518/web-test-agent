@@ -5,8 +5,9 @@ from __future__ import annotations
 from functools import lru_cache
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from deep_agent.model.errors import ModelConfigurationError
@@ -16,6 +17,7 @@ from deep_agent.model.settings import (
     ResolvedModelConnection,
 )
 from deep_agent.core.runtime_logging import (
+    ModelUsageLoggingCallback,
     configure_logging,
     configure_logging_from_env,
     get_logger,
@@ -217,6 +219,43 @@ class AppSettings(BaseSettings):
         default=False,
         description="是否开启 LangSmith tracing，将运行轨迹上报到 LangSmith。",
     )
+    langfuse_enabled: bool = Field(
+        default=False,
+        description="是否为三个后端图启用 Langfuse 追踪；可以与 LangSmith 同时开启。",
+    )
+    langfuse_public_key: str = Field(
+        default="",
+        description="Langfuse 项目的 Public Key；用于选择上报项目，启用时必填。",
+    )
+    langfuse_secret_key: SecretStr = Field(
+        default=SecretStr(""),
+        description="Langfuse 项目的 Secret Key；仅由后端 SDK 使用，启用时必填。",
+    )
+    langfuse_base_url: str = Field(
+        default="",
+        description="Langfuse Cloud 项目所在区域的 HTTPS 地址；启用时必须明确填写。",
+    )
+    langfuse_capture_content: bool = Field(
+        default=False,
+        description="是否向 Langfuse 上报消息和工具内容；默认关闭，仅发送链路、状态和用量。",
+    )
+
+    @model_validator(mode="after")
+    def validate_langfuse_settings(self) -> "AppSettings":
+        """供配置加载校验 Cloud 凭据和地址，避免启用后静默丢失追踪。"""
+
+        if not self.langfuse_enabled:
+            return self
+        if not self.langfuse_public_key.strip() or not self.langfuse_secret_key.get_secret_value().strip():
+            raise ValueError("启用 Langfuse 时必须填写 LANGFUSE_PUBLIC_KEY 和 LANGFUSE_SECRET_KEY。")
+        endpoint = urlsplit(self.langfuse_base_url)
+        if (
+            endpoint.scheme != "https" or not endpoint.hostname
+            or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
+        ):
+            raise ValueError("LANGFUSE_BASE_URL 必须是项目所在区域的 HTTPS 地址，不能包含凭据或查询参数。")
+        return self
+
     default_automation_project_root: str = Field(
         default="~/webautotest",
         description="自动化工程根目录；Plan 模式会按工程名字在此目录下创建或复用工程。",
@@ -329,7 +368,23 @@ class AppSettings(BaseSettings):
             kwargs["base_url"] = connection.base_url
 
         if connection.protocol == "openai":
-            if connection.base_url or connection.family != "openai":
+            if connection.channel == "openai":
+                # 官方 OpenAI 通道即使经中转站接入，也使用 Responses 保留工具推理项。
+                kwargs.update(
+                    use_responses_api=True,
+                    output_version="responses/v1",
+                    store=False,
+                    include=["reasoning.encrypted_content"],
+                )
+                if connection.reasoning_effort:
+                    kwargs["reasoning"] = {"effort": connection.reasoning_effort}
+                kwargs["callbacks"] = [
+                    ModelUsageLoggingCallback(
+                        role=connection.role,
+                        model_name=connection.api_model_name,
+                    )
+                ]
+            elif connection.base_url or connection.family != "openai":
                 kwargs["use_responses_api"] = False
             kwargs["stream_chunk_timeout"] = connection.stream_chunk_timeout_seconds
             extra_body = _build_openai_extra_body(connection)
@@ -377,6 +432,16 @@ class AppSettings(BaseSettings):
             )
 
         _validate_family_channel(family, channel)
+        if role_settings.reasoning_effort is not None and channel != "openai":
+            raise ModelConfigurationError(
+                "REASONING_EFFORT 只支持 OpenAI Responses 通道。",
+                context={"role": role, "channel": channel},
+            )
+        if channel == "openai" and role_settings.thinking != "auto":
+            raise ModelConfigurationError(
+                "OpenAI 通道请将 THINKING 设为 auto，并通过 REASONING_EFFORT 控制推理强度。",
+                context={"role": role, "channel": channel},
+            )
         base_url = _normalize_optional_text(role_settings.base_url)
         protocol = (
             "anthropic"
@@ -393,6 +458,7 @@ class AppSettings(BaseSettings):
             api_key=_normalize_optional_text(role_settings.api_key),
             base_url=base_url,
             thinking=role_settings.thinking,
+            reasoning_effort=role_settings.reasoning_effort,
             timeout_seconds=self.llm_timeout_seconds,
             max_retries=3,
             stream_chunk_timeout_seconds=self.resolved_stream_chunk_timeout_seconds,

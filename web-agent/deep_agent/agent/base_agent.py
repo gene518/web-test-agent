@@ -14,7 +14,7 @@ from uuid import uuid4
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
 from deepagents.middleware import FilesystemPermission
-from langchain.chat_models import init_chat_model
+from deep_agent.model.factory import init_chat_model
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import RunnableConfig
 from deep_agent.core.config import AppSettings
