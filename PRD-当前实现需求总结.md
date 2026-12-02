@@ -187,8 +187,8 @@ Web AutoTest Agent 是一个面向 Web 自动化测试场景的多阶段智能�
 
 - `start/desktop/` 保留原有 macOS / Windows 桌面源码启动和 Windows x64 便携包构建方式；桌面源码日志统一写入 `start/desktop/logs/`。
 - `start/container/` 提供单机 VPS Docker Compose 运维入口和操作说明，支持首次 `bootstrap`、日常 `up/down`、日志、按职责分组的状态展示与配置检查。
-- 容器入口复用 `web-agent/.env` 中的模型和应用配置；`deploy/.env` 只维护 H5 监听地址和两个宿主机数据目录，H5 入口不提供登录认证。
-- 腾讯云实例由宿主机 Caddy 提供 `https://tencent.geneecho.top`，自动续期证书，转发到本机 `127.0.0.1:8080`；业务仍为三个容器。按部署所有者明确要求，80/443 允许所有 IPv4 来源，当前为无登录的共享实例，不具备用户数据隔离。
+- 容器入口复用 `web-agent/.env` 中的模型和应用配置；`deploy/.env` 只维护 H5 监听地址、H5 登录账号与 bcrypt 密码哈希和两个宿主机数据目录；H5 入口由 Caddy 强制 Basic Auth 单账号登录，`/health`、`/health/agent` 除外，登录配置缺失或格式错误时启动脚本拒绝启动；入口删除 Agent 返回的 CORS 响应头并拒绝跨站 API 请求（仅放行跨站 GET/HEAD 页面跳转），Web 容器限制为 1 核 CPU，避免猜密码时的 bcrypt 计算抢占 Agent。
+- 腾讯云实例由宿主机 Caddy 提供 `https://tencent.geneecho.top`，自动续期证书，转发到本机 `127.0.0.1:8080`；业务仍为三个容器。按部署所有者明确要求，80/443 允许所有 IPv4 来源，2026-12-02 起需登录后使用（账号 `admin`，明文密码备份在服务器 `/home/ubuntu/web-test-agent-登录信息.txt`），登录后为共享实例，不具备用户数据隔离。
 - 正常运行时只有三个常驻容器、两个镜像：Agent 与 Scheduler 共用 Agent 镜像，Web 使用独立镜像并作为唯一访问入口。
 - 项目不提供 Updater 容器、Docker socket、浏览器内版本检测或自动重启；版本升级由部署人员更新源码后重新构建。
 

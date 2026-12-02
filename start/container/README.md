@@ -5,7 +5,7 @@
 容器启动按顺序读取：
 
 - `web-agent/.env`：Master、Specialist、Scheduler 等应用配置的唯一来源。
-- `deploy/.env`：H5 监听地址和两个宿主机数据目录。
+- `deploy/.env`：H5 监听地址、H5 登录账号与密码哈希和两个宿主机数据目录。
 
 完整的权限、安全边界、持久化和手工升级说明见 [`../../deploy/README.md`](../../deploy/README.md)。
 
@@ -17,7 +17,7 @@ cp deploy/.env.example deploy/.env
 chmod 600 web-agent/.env deploy/.env
 ```
 
-模型地址、模型名、密钥以及可选的 LangSmith/Langfuse 观测配置只填入 `web-agent/.env`。H5 监听地址与数据目录填写到 `deploy/.env`，目录初始化命令见部署 README。随后执行：
+模型地址、模型名、密钥以及可选的 LangSmith/Langfuse 观测配置只填入 `web-agent/.env`。H5 监听地址、登录账号与密码哈希、数据目录填写到 `deploy/.env`，哈希生成和目录初始化命令见部署 README；登录配置缺失或未转义时启动脚本会直接报错。随后执行：
 
 ```bash
 bash start/container/start-container.sh bootstrap

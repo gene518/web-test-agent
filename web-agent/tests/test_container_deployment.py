@@ -34,7 +34,19 @@ def test_compose_has_three_services_and_scoped_runtime_mounts() -> None:
     assert "update_state" not in compose
     assert "scheduler_state" not in compose
     assert "env_file:" not in compose
-    assert "H5_BASIC_AUTH" not in compose
+    # H5 登录凭据只注入 Web 入口，且为必填；Agent 与 Scheduler 不持有。
+    assert (
+        "H5_BASIC_AUTH_USER: ${H5_BASIC_AUTH_USER:?请设置 H5_BASIC_AUTH_USER}"
+        in web_section
+    )
+    assert (
+        "H5_BASIC_AUTH_HASH: ${H5_BASIC_AUTH_HASH:?请设置 H5_BASIC_AUTH_HASH}"
+        in web_section
+    )
+    assert "H5_BASIC_AUTH" not in agent_section
+    assert "H5_BASIC_AUTH" not in scheduler_section
+    # 错误密码会触发 bcrypt 计算，Web 入口限制 CPU，避免抢占 Agent。
+    assert 'cpus: "1.0"' in web_section
 
 
 def test_container_runtime_is_pinned_non_root_and_has_no_update_control_plane() -> None:
@@ -66,7 +78,25 @@ def test_container_runtime_is_pinned_non_root_and_has_no_update_control_plane() 
     assert "VITE_DEPLOYMENT_MODE" not in web_dockerfile
     assert "setcap -r /usr/bin/caddy" in web_dockerfile
     assert "USER 1000:1000" in web_dockerfile
-    assert "basic_auth" not in caddyfile
+    # 健康检查保持免登录；其余页面与两个同源代理依次经过：
+    # 安全头（删除 Agent 的 CORS 头）→ 跨站拒绝 → basic_auth → 业务路由。
+    health_part, protected_part = caddyfile.split("\n\troute {\n", 1)
+    assert "basic_auth" not in health_part
+    assert "route /health {" in health_part
+    assert "route /health/agent {" in health_part
+    assert protected_part.count("route ") == 0
+    header_at = protected_part.index("\t\theader {")
+    cross_site_at = protected_part.index("respond @cross_site")
+    auth_at = protected_part.index("basic_auth {")
+    langgraph_at = protected_part.index("handle_path /api/langgraph/*")
+    artifacts_at = protected_part.index("handle /api/artifacts/*")
+    assert header_at < cross_site_at < auth_at < langgraph_at < artifacts_at
+    assert "{$H5_BASIC_AUTH_USER} {$H5_BASIC_AUTH_HASH}" in protected_part
+    assert "-Access-Control-Allow-Origin" in protected_part
+    assert "-Access-Control-Allow-Credentials" in protected_part
+    assert "header Sec-Fetch-Site cross-site" in protected_part
+    assert "header Sec-Fetch-Site same-site" in protected_part
+    assert "header Sec-Fetch-Mode navigate" in protected_part
     assert "handle_path /api/langgraph/*" in caddyfile
     assert "handle /api/artifacts/*" in caddyfile
     assert "route /health/agent" in caddyfile
@@ -111,7 +141,9 @@ def test_container_setup_contains_only_required_h5_and_data_configuration() -> N
     )
     readme = (REPOSITORY_ROOT / "deploy" / "README.md").read_text(encoding="utf-8")
 
-    assert "H5_BASIC_AUTH" not in env_example
+    assert "H5_BASIC_AUTH_USER=admin" in env_example
+    assert "H5_BASIC_AUTH_HASH=\n" in env_example
+    assert "caddy hash-password" in env_example
     assert "PROJECTS_HOST_PATH=" in env_example
     assert "CONFIG_HOST_PATH=" in env_example
     assert "UPDATE_" not in env_example

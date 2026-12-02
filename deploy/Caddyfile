@@ -12,14 +12,44 @@
 		reverse_proxy agent:2024
 	}
 
+	# 除上面两个健康检查外，H5 页面、/api/langgraph/* 和 /api/artifacts/* 全部要求登录。
+	# 处理顺序：安全响应头 → 拒绝跨站请求 → Basic Auth → 业务路由。
+	# 安全头作用于正常响应和跨站 403；Basic Auth 的 401 走 Caddy 错误处理，不带这些头（无页面内容）。
 	route {
+		# 含删除项的 header 会延迟到写响应时执行，因此能删掉 Agent 返回的 CORS 头。
+		# LangGraph 默认对任意来源回写 Access-Control-Allow-Origin 并允许凭据；H5 只走同源，
+		# 桌面端直连本机后端，都不依赖 CORS，删掉后其他网站无法借浏览器缓存的登录凭据读取响应。
 		header {
 			-Server
+			-Access-Control-Allow-Origin
+			-Access-Control-Allow-Credentials
+			-Access-Control-Allow-Methods
+			-Access-Control-Allow-Headers
+			-Access-Control-Expose-Headers
+			-Access-Control-Max-Age
 			Content-Security-Policy "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'"
 			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
 			Referrer-Policy "no-referrer"
 			X-Content-Type-Options "nosniff"
 			X-Frame-Options "DENY"
+		}
+
+		# 浏览器会在 Sec-Fetch-Site 中标明请求来源。来自其他站点的请求只放行 GET/HEAD 顶层页面跳转
+		# （例如从聊天工具点开链接），其余跨站请求（fetch、表单提交等）一律 403，
+		# 防止已登录用户打开恶意网页后被借用凭据发起 Agent 运行或读取产物。
+		@cross_site {
+			header Sec-Fetch-Site cross-site
+			header Sec-Fetch-Site same-site
+			not {
+				method GET HEAD
+				header Sec-Fetch-Mode navigate
+			}
+		}
+		respond @cross_site "cross-site request blocked" 403
+
+		# 账号和 bcrypt 哈希由 Compose 从 deploy/.env 注入，浏览器弹出原生登录框。
+		basic_auth {
+			{$H5_BASIC_AUTH_USER} {$H5_BASIC_AUTH_HASH}
 		}
 
 		handle_path /api/langgraph/* {

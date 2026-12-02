@@ -16,15 +16,21 @@
 
 ## H5 网络边界
 
-H5 可以启动 Agent、消耗模型额度并查看测试产物，但 Web 入口不提供登录或其他访问认证。默认 `H5_BIND_ADDRESS=127.0.0.1`，仅允许部署主机本机访问。
+H5 可以启动 Agent、消耗模型额度并查看测试产物，因此 Web 入口强制 HTTP Basic Auth 登录：除 `/health` 和 `/health/agent` 两个健康检查外，H5 页面、`/api/langgraph/*` 和 `/api/artifacts/*` 未登录一律返回 401，浏览器弹出原生登录框。账号 `H5_BASIC_AUTH_USER` 和 bcrypt 哈希 `H5_BASIC_AUTH_HASH` 必填，只注入 Web 容器；缺失、明文或未转义时 `start-container.sh` 拒绝启动。登录对整个浏览器会话生效，没有退出按钮，关闭浏览器即退出。默认 `H5_BIND_ADDRESS=127.0.0.1`，仅允许部署主机本机访问。
 
-需要从其他设备访问时，可将 `H5_BIND_ADDRESS` 改为 `0.0.0.0`，但只能部署在 VPS 防火墙白名单、可信 VPN 或其他受控网络中。当前目标使用 HTTP 且没有入口认证；直接暴露到不可信公网前必须增加 HTTPS 和外层访问控制。
+Basic Auth 只做单账号入口校验，没有失败次数限制和用户隔离；凭据随每个请求发送，经 HTTP 访问时为明文传输。
+
+浏览器会缓存登录凭据，并可能在其他网站发起的请求中自动附带。LangGraph 默认对任意来源回写允许跨域且允许凭据的响应头，因此 Caddy 在受保护路由中删除全部 `Access-Control-*` 响应头，并对 `Sec-Fetch-Site` 为 `cross-site` 或 `same-site` 的请求返回 403，只放行 GET/HEAD 的顶层页面跳转（例如从聊天工具点开 H5 链接）。H5 同源访问和桌面端直连本机后端均不受影响；命令行等不带 `Sec-Fetch-Site` 的客户端按普通登录校验处理。
+
+每个错误密码都会触发一次 bcrypt 比对（默认 cost 14，约 1 核秒），Compose 为 Web 容器设置 `cpus: "1.0"`，被反复猜密码时只拖慢入口，不抢占 Agent 与 Scheduler 的 CPU。公网实例如需进一步防护，可在宿主机或云防火墙按来源 IP 限流。需要从其他设备访问时，可将 `H5_BIND_ADDRESS` 改为 `0.0.0.0`，但只能部署在 VPS 防火墙白名单、可信 VPN 或其他受控网络中；暴露到不可信公网前必须在外层提供 HTTPS，并使用足够强的密码。
 
 Artifact HTTP 接口只读，并将目标约束到 `/data/projects` 的真实路径；目录穿越、符号链接逃逸、隐藏目录、`node_modules`、认证状态和常见密钥文件均返回 404。HTML、SVG 等主动内容不会直接以内联原始响应执行。每次预览、下载和图片请求都会在 Agent 容器日志中记录 `【产物@@预览】`、`【产物@@下载】` 或 `【产物@@图片】`（相对路径、状态码和耗时，不含文件内容），被拒绝的请求记为 WARNING，可用 `bash start/container/start-container.sh logs agent` 排查。
 
 ### 腾讯云域名入口
 
-2026-09-06，按部署所有者明确要求，`https://tencent.geneecho.top` 向所有 IPv4 来源开放，未添加登录认证。这是共享实例：所有访问者可以使用同一模型额度、访问共享对话与产物；HTTPS 只保护浏览器到入口的传输，不提供用户隔离。该实例是上述默认私有部署边界的显式例外。
+2026-09-06，按部署所有者明确要求，`https://tencent.geneecho.top` 向所有 IPv4 来源开放。2026-12-02 起该实例启用上述 Basic Auth 登录，账号为 `admin`；明文密码按部署所有者要求单独备份在服务器 `/home/ubuntu/web-test-agent-登录信息.txt`（属主 `ubuntu`，权限 `0600`，位于源码目录之外，拉取代码和重新构建不会改动），忘记密码时 SSH 登录服务器查看。登录后所有用户共用同一账号、模型额度、对话与产物，不提供用户隔离；HTTPS 由宿主机 Caddy 提供，保护登录凭据的传输。
+
+修改密码时：在服务器生成新哈希写入 `deploy/.env` 的 `H5_BASIC_AUTH_HASH`，同步更新上述明文备份文件，再执行 `bash start/container/start-container.sh up` 重建 Web 容器。该明文备份文件应与 `deploy/.env` 一同纳入服务器备份。
 
 服务器源码位于 `/home/ubuntu/web-test-agent`。三个业务容器保持不变；宿主机另运行 Ubuntu 软件源安装的 `caddy.service`，代理到 `127.0.0.1:8080`。远端 `deploy/.env` 使用 `H5_BIND_ADDRESS=127.0.0.1`、`H5_PORT=8080`。腾讯云防火墙对全部 IPv4 放行 TCP 80/443，不放行 8080；80 自动跳转 HTTPS。无需 SSH 隧道，访问地址不带端口。
 
@@ -52,7 +58,9 @@ sudo systemctl reload caddy
 sudo systemctl status caddy --no-pager
 sudo journalctl -u caddy -n 50 --no-pager
 curl -fsS https://tencent.geneecho.top/health
-curl -fsS https://tencent.geneecho.top/api/langgraph/info
+# 未登录应返回 401；带账号访问时 curl 会提示输入密码。
+curl -s -o /dev/null -w '%{http_code}\n' https://tencent.geneecho.top/api/langgraph/info
+curl -fsS -u admin https://tencent.geneecho.top/api/langgraph/info
 ```
 
 2026-09-06，Master 和 Specialist 均切换为 `gpt-5.6-terra`，已从运行容器验证真实模型响应、JSON 输出和工具调用续接。该记录仅表示当时容器的验证结果；当前源码配置以 `web-agent/.env` 为准，配置变更需要重新部署后验证。模型凭据仅保留在 `web-agent/.env` 与 Agent 容器环境中，不在文档中记录。
@@ -79,6 +87,8 @@ deploy_dir="$(pwd -P)"
 echo "PROJECTS_HOST_PATH=$deploy_dir/data/projects"
 echo "CONFIG_HOST_PATH=$deploy_dir/data/config"
 
+# 生成 H5 登录密码哈希，输出已把每个 $ 转义成 $$，整行写入 deploy/.env 的 H5_BASIC_AUTH_HASH。
+docker run --rm caddy:2.10.2-alpine caddy hash-password --plaintext '替换为密码' | sed 's/\$/$$/g'
 ```
 
 模型连接与 LangSmith/Langfuse 观测配置只在 `web-agent/.env` 中维护。Master 和 Specialist 各自保留完整的 family、channel、model、API key、base URL 和 thinking 字段；两者可以使用同一服务和密钥。`LANGSMITH_TRACING` 不再由 Compose 固定关闭；`LANGFUSE_ENABLED=true` 时，Compose 仅把 Langfuse 凭据传给 Agent 容器，Scheduler 仍通过 LangGraph API 执行独立图，无需持有观测密钥。
@@ -88,6 +98,7 @@ echo "CONFIG_HOST_PATH=$deploy_dir/data/config"
 `deploy/.env` 只需要配置：
 
 - `H5_BIND_ADDRESS`、`H5_PORT`：H5 的宿主机监听地址和端口。
+- `H5_BASIC_AUTH_USER`、`H5_BASIC_AUTH_HASH`：H5 登录账号和转义后的 bcrypt 密码哈希，必填；不要在 `deploy/.env` 中保存明文密码。
 - `PROJECTS_HOST_PATH`：测试工程、脚本和报告的宿主机绝对路径。
 - `CONFIG_HOST_PATH`：Scheduler 配置的宿主机绝对路径。
 
@@ -117,7 +128,7 @@ git pull --ff-only origin main
 bash start/container/start-container.sh bootstrap
 ```
 
-`bootstrap` 会从当前检出的源码重新构建镜像并等待三个服务健康。CI 仍为 `main` 的 Agent/Web 发布镜像生成不可变 digest 和 cosign 签名，但本地启动不自动拉取或安装任何远程版本。
+`bootstrap` 会从当前检出的源码重新构建镜像并等待三个服务健康。从未启用 H5 登录的旧版本升级时，先按“首次启动”生成密码哈希，把 `H5_BASIC_AUTH_USER`、`H5_BASIC_AUTH_HASH` 写入 `deploy/.env`，否则启动脚本会拒绝启动。CI 仍为 `main` 的 Agent/Web 发布镜像生成不可变 digest 和 cosign 签名，但本地启动不自动拉取或安装任何远程版本。
 
 常用运维命令：
 

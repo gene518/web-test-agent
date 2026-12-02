@@ -282,9 +282,9 @@ bash start/container/start-container.sh status
 bash start/container/start-container.sh logs
 ```
 
-容器启动复用 `web-agent/.env` 中的模型与应用配置，`deploy/.env` 只保存 H5 监听地址和数据目录参数。该方案没有 Updater、Docker socket 或浏览器内升级入口；版本变更由部署人员更新源码后重新构建。H5 不提供登录认证，默认只应绑定 `127.0.0.1`；需要远程访问时，必须置于受控网络中，直接暴露到不可信公网前必须增加 HTTPS 和外层访问控制。首次配置、UID 1001、持久化和日常操作见 [容器启动说明](start/container/README.md)与[部署说明](deploy/README.md)。
+容器启动复用 `web-agent/.env` 中的模型与应用配置，`deploy/.env` 只保存 H5 监听地址、H5 登录账号与密码哈希和数据目录参数。该方案没有 Updater、Docker socket 或浏览器内升级入口；版本变更由部署人员更新源码后重新构建。H5 入口强制 HTTP Basic Auth 登录（单账号，健康检查除外），并拒绝跨站 API 请求，默认只应绑定 `127.0.0.1`；需要远程访问时，必须置于受控网络中，直接暴露到不可信公网前必须在外层提供 HTTPS 并使用强密码。首次配置、UID 1001、持久化和日常操作见 [容器启动说明](start/container/README.md)与[部署说明](deploy/README.md)。
 
-腾讯云当前另由宿主机 `caddy.service` 为 `https://tencent.geneecho.top` 提供 HTTPS，转发到三个业务容器的本机入口 `127.0.0.1:8080`，证书状态持久化在宿主机。按部署所有者明确要求，该实例开放所有 IPv4 来源且未启用登录认证，是上述默认私有部署策略的显式例外；访问者共享数据和模型额度。入口配置、备份和运维命令见 [腾讯云域名入口](deploy/README.md#腾讯云域名入口)。
+腾讯云当前另由宿主机 `caddy.service` 为 `https://tencent.geneecho.top` 提供 HTTPS，转发到三个业务容器的本机入口 `127.0.0.1:8080`，证书状态持久化在宿主机。按部署所有者明确要求，该实例开放所有 IPv4 来源，是上述默认私有部署策略的显式例外；2026-12-02 起启用 H5 登录（账号 `admin`，明文密码备份在服务器源码目录之外的私有文件中），登录后共享数据和模型额度。入口配置、备份和运维命令见 [腾讯云域名入口](deploy/README.md#腾讯云域名入口)。
 
 ## 7. 配置和运行目录
 

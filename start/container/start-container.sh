@@ -34,6 +34,19 @@ require_env_files() {
   [ -f "$DEPLOY_ENV_FILE" ] || fail "未找到部署配置 $DEPLOY_ENV_FILE。请先按 start/container/README.md 创建部署配置。"
 }
 
+# 校验 deploy/.env 中的 H5 登录配置，由 bootstrap、up、config 在调用 Compose 前执行。
+# Caddy 只接受 bcrypt 哈希，且 Compose 会把单个 $ 当作变量插值，所以哈希里的每个 $
+# 必须写成 $$；这里提前拦截空值、明文密码和未转义的哈希，避免 Web 容器起不来或密码失效。
+require_basic_auth() {
+  local auth_user auth_hash
+  auth_user="$(sed -n 's/^H5_BASIC_AUTH_USER=//p' "$DEPLOY_ENV_FILE" | tail -n 1)"
+  auth_hash="$(sed -n 's/^H5_BASIC_AUTH_HASH=//p' "$DEPLOY_ENV_FILE" | tail -n 1)"
+  [ -n "$auth_user" ] || fail "部署配置缺少 H5_BASIC_AUTH_USER，H5 必须配置登录账号。"
+  [ -n "$auth_hash" ] || fail "部署配置缺少 H5_BASIC_AUTH_HASH，请按 deploy/README.md 生成密码哈希。"
+  printf '%s' "$auth_hash" | grep -Eq '^\$\$2[aby]\$\$[0-9]{2}\$\$[./A-Za-z0-9]{53}$' \
+    || fail "H5_BASIC_AUTH_HASH 不是转义后的 bcrypt 哈希（应以 \$\$2a\$\$ 开头，每个 \$ 写成 \$\$），请按 deploy/README.md 重新生成。"
+}
+
 run_compose() {
   (
     cd "$DEPLOY_DIR"
@@ -72,6 +85,7 @@ case "$MODE" in
   bootstrap)
     require_compose
     require_env_files
+    require_basic_auth
     run_compose config --quiet
     run_compose build
     run_compose up -d --wait
@@ -79,6 +93,7 @@ case "$MODE" in
   up)
     require_compose
     require_env_files
+    require_basic_auth
     run_compose config --quiet
     run_compose up -d --wait
     ;;
@@ -102,6 +117,7 @@ case "$MODE" in
   config)
     require_compose
     require_env_files
+    require_basic_auth
     run_compose config
     ;;
   help|-h|--help)

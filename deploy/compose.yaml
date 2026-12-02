@@ -117,6 +117,13 @@ services:
     depends_on:
       agent:
         condition: service_healthy
+    # 每次错误密码都要做一次 bcrypt 比对（约 1 核秒），限制 Web 入口最多用 1 核，
+    # 避免被反复猜密码时抢占 Agent 与 Scheduler 的 CPU。
+    cpus: "1.0"
+    # H5 登录账号与 bcrypt 哈希只注入 Web 入口，Agent 与 Scheduler 不持有。
+    environment:
+      H5_BASIC_AUTH_USER: ${H5_BASIC_AUTH_USER:?请设置 H5_BASIC_AUTH_USER}
+      H5_BASIC_AUTH_HASH: ${H5_BASIC_AUTH_HASH:?请设置 H5_BASIC_AUTH_HASH}
     ports:
       - ${H5_BIND_ADDRESS:-0.0.0.0}:${H5_PORT:-8080}:8080
     read_only: true
