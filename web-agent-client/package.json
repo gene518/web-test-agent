@@ -35,7 +35,8 @@
   },
   "pnpm": {
     "overrides": {
-      "linkify-it": "^5.0.2"
+      "linkify-it": "^5.0.2",
+      "zod": "^4.6.7"
     }
   }
 }
