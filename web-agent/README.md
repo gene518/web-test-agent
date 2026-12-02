@@ -18,7 +18,7 @@
   -> 每个 Specialist 完成后由共享 Finalizer 独立整理该阶段结果
 ```
 
-各 Specialist 通过独立 Playwright Test MCP 会话运行，并在阶段结束时交叉检查 MCP 结果、真实文件落盘和 Playwright 进程/摘要，不把单一工具返回值当作成功依据。一个会话的阶段产物记录在 LangGraph state 中，后续阶段可自动继承最近计划或脚本。
+各 Specialist 通过独立 Playwright Test MCP 会话运行（每次执行一个会话，不同会话的 MCP 子进程可以并发启动，同一会话的并发请求只启动一次），并在阶段结束时交叉检查 MCP 结果、真实文件落盘和 Playwright 进程/摘要，不把单一工具返回值当作成功依据。一个会话的阶段产物记录在 LangGraph state 中，后续阶段可自动继承最近计划或脚本。
 
 主要目录：
 

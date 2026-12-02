@@ -111,8 +111,13 @@ class MCPToolsManager:
             tuple[str, str | None, str | None],
             tuple[_CachedToolsSession, asyncio.Future[bool]],
         ] = {}
-        # 这个锁的目的，是避免并发请求同一个 server/workspace 时重复初始化 session，
-        # 进而造成多条长连接、重复工具拉取或同一会话被并发关闭。
+        # 正在建立中的会话：缓存键 -> 建立结束信号。同一键的并发请求等待这个信号后
+        # 再复查缓存，避免重复拉起子进程；不同键之间互不等待。
+        self._creating_sessions: dict[
+            tuple[str, str | None, str | None], asyncio.Future[None]
+        ] = {}
+        # 这个锁只保护上面几张字典的“先检查再登记”步骤，持锁期间不做任何慢操作；
+        # 会话建立（拉起 npx 子进程、拉取工具列表）在锁外进行，不同会话可以并发启动。
         self._lock = asyncio.Lock()
         logger.info(
             "%s MCPToolsManager 初始化完成 settings=%s",
@@ -381,6 +386,8 @@ class MCPToolsManager:
 
         同一次执行内复用长连接和工具缓存；不同执行即使使用同一 workspace，也保持
         独立会话，避免并发 Specialist 共享浏览器上下文或互相关闭底层子进程。
+        同一缓存键正在关闭或正在建立时先等待其结束再复查；会话建立本身不持有全局锁，
+        因此多个会话同时启动阶段时不会互相排队。
         """
 
         server_name = provider.server_name
@@ -388,7 +395,8 @@ class MCPToolsManager:
         while True:
             async with self._lock:
                 closing_session = self._closing_sessions.get(cache_key)
-                if closing_session is None:
+                creating_signal = self._creating_sessions.get(cache_key)
+                if closing_session is None and creating_signal is None:
                     cached_session = self._sessions.get(cache_key)
                     if cached_session is not None:
                         logger.info(
@@ -399,28 +407,46 @@ class MCPToolsManager:
                             session_id,
                         )
                         return cached_session
-                    return await self._create_session_locked(
-                        provider,
-                        workspace_dir,
-                        session_id,
-                        cache_key,
+                    creation_done = asyncio.get_running_loop().create_future()
+                    self._creating_sessions[cache_key] = creation_done
+                    break
+
+            if closing_session is not None:
+                close_succeeded = await asyncio.shield(closing_session[1])
+                if not close_succeeded:
+                    raise RuntimeError(
+                        f"MCP server `{server_name}` 的既有会话关闭失败，无法安全复用。"
                     )
-                close_result = closing_session[1]
+                continue
+            # 同键会话正由其他调用建立：等它结束（无论成败）后回到循环开头复查缓存。
+            await asyncio.shield(creating_signal)
 
-            close_succeeded = await asyncio.shield(close_result)
-            if not close_succeeded:
-                raise RuntimeError(
-                    f"MCP server `{server_name}` 的既有会话关闭失败，无法安全复用。"
-                )
+        try:
+            cached_session = await self._create_session(
+                provider,
+                workspace_dir,
+                session_id,
+            )
+            self._sessions[cache_key] = cached_session
+            return cached_session
+        finally:
+            # 这里只做同步字典操作，不再 await，保证被取消时也能可靠释放等待者。
+            if self._creating_sessions.get(cache_key) is creation_done:
+                del self._creating_sessions[cache_key]
+            if not creation_done.done():
+                creation_done.set_result(None)
 
-    async def _create_session_locked(
+    async def _create_session(
         self,
         provider: MCPServerProvider,
         workspace_dir: str | None,
         session_id: str | None,
-        cache_key: tuple[str, str | None, str | None],
     ) -> _CachedToolsSession:
-        """在持有管理器锁时创建并缓存一个 MCP 会话。"""
+        """建立一个 MCP 会话并拉取工具定义，由 `_ensure_session` 在锁外调用。
+
+        返回的会话由调用方登记到缓存；失败时这里负责回收已进入的上下文并抛出
+        provider 定义的连接异常（用户取消类异常原样抛出）。
+        """
 
         server_name = provider.server_name
         stack: AsyncExitStack | None = None
@@ -506,7 +532,6 @@ class MCPToolsManager:
             tool_names=tuple(tool_names),
             tool_specs_by_name=tool_specs_by_name,
         )
-        self._sessions[cache_key] = cached_session
         logger.info(
             "%s MCP 工具加载完成 server=%s, workspace_dir=%s, session_id=%s, tool_count=%s",
             log_title("工具", "MCP连接"),

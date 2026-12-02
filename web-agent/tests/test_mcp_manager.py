@@ -1392,6 +1392,169 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeSessionContext.exit_count, 1)
         self.assertEqual(manager._sessions, {})
 
+    async def test_slow_session_startup_does_not_block_other_sessions(self) -> None:
+        """一个会话建立很慢时，其他执行 ID 的会话仍能并发建立并返回。"""
+
+        manager = MCPToolsManager(
+            self._build_settings(), providers=(PLAYWRIGHT_TEST_MCP_PROVIDER,)
+        )
+        project_dir = (self.root_path / "parallel-startup").resolve()
+        project_dir.mkdir(parents=True, exist_ok=True)
+        slow_started = asyncio.Event()
+        release_slow = asyncio.Event()
+
+        async def list_tools(session):  # noqa: ANN001, ANN202
+            if not slow_started.is_set():
+                slow_started.set()
+                await release_slow.wait()
+            return [SimpleNamespace(name="browser_navigate")]
+
+        tool_ids = (f"{PLAYWRIGHT_TEST_MCP_SERVER_NAME}/browser_navigate",)
+        with (
+            patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
+            patch(
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
+                side_effect=lambda session, spec, **_: f"tool:{id(spec)}",
+            ),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
+        ):
+            slow_task = asyncio.create_task(
+                manager.get_tools(
+                    PLAYWRIGHT_TEST_MCP_SERVER_NAME,
+                    project_dir,
+                    tool_ids,
+                    session_id="slow-run",
+                )
+            )
+            await asyncio.wait_for(slow_started.wait(), timeout=1)
+            fast_tools = await asyncio.wait_for(
+                manager.get_tools(
+                    PLAYWRIGHT_TEST_MCP_SERVER_NAME,
+                    project_dir,
+                    tool_ids,
+                    session_id="fast-run",
+                ),
+                timeout=1,
+            )
+            self.assertEqual(len(fast_tools), 1)
+            self.assertFalse(slow_task.done())
+
+            release_slow.set()
+            slow_tools = await asyncio.wait_for(slow_task, timeout=1)
+            self.assertEqual(len(slow_tools), 1)
+            self.assertEqual(
+                {key[2] for key in manager._sessions}, {"slow-run", "fast-run"}
+            )
+            self.assertEqual(manager._creating_sessions, {})
+
+        await manager.close()
+
+    async def test_concurrent_requests_for_same_session_create_it_once(self) -> None:
+        """同一缓存键的并发请求只建立一次会话，并共享同一个会话对象。"""
+
+        manager = MCPToolsManager(
+            self._build_settings(), providers=(PLAYWRIGHT_TEST_MCP_PROVIDER,)
+        )
+        project_dir = (self.root_path / "shared-startup").resolve()
+        project_dir.mkdir(parents=True, exist_ok=True)
+        release = asyncio.Event()
+
+        async def list_tools(session):  # noqa: ANN001, ANN202
+            await release.wait()
+            return [SimpleNamespace(name="browser_navigate")]
+
+        tool_ids = (f"{PLAYWRIGHT_TEST_MCP_SERVER_NAME}/browser_navigate",)
+        with (
+            patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
+            patch(
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
+                return_value="shared-tool",
+            ),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
+        ):
+            tasks = [
+                asyncio.create_task(
+                    manager.get_tools(
+                        PLAYWRIGHT_TEST_MCP_SERVER_NAME,
+                        project_dir,
+                        tool_ids,
+                        session_id="same-run",
+                    )
+                )
+                for _ in range(3)
+            ]
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+
+        self.assertEqual(results, [["shared-tool"]] * 3)
+        self.assertEqual(len(FakeClient.instances), 1)
+        self.assertEqual(len(manager._sessions), 1)
+        self.assertEqual(manager._creating_sessions, {})
+        await manager.close()
+
+    async def test_failed_startup_releases_waiters_to_retry(self) -> None:
+        """会话建立失败后，同键等待者不会永久挂起，而是重新尝试建立。"""
+
+        manager = MCPToolsManager(
+            self._build_settings(), providers=(PLAYWRIGHT_TEST_MCP_PROVIDER,)
+        )
+        project_dir = (self.root_path / "retry-startup").resolve()
+        project_dir.mkdir(parents=True, exist_ok=True)
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        call_count = 0
+
+        async def list_tools(session):  # noqa: ANN001, ANN202
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                first_started.set()
+                await release_first.wait()
+                raise RuntimeError("first startup failed")
+            return [SimpleNamespace(name="browser_navigate")]
+
+        tool_ids = (f"{PLAYWRIGHT_TEST_MCP_SERVER_NAME}/browser_navigate",)
+        with (
+            patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
+            patch(
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
+                return_value="retried-tool",
+            ),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
+        ):
+            first_task = asyncio.create_task(
+                manager.get_tools(
+                    PLAYWRIGHT_TEST_MCP_SERVER_NAME,
+                    project_dir,
+                    tool_ids,
+                    session_id="retry-run",
+                )
+            )
+            await asyncio.wait_for(first_started.wait(), timeout=1)
+            second_task = asyncio.create_task(
+                manager.get_tools(
+                    PLAYWRIGHT_TEST_MCP_SERVER_NAME,
+                    project_dir,
+                    tool_ids,
+                    session_id="retry-run",
+                )
+            )
+            await asyncio.sleep(0)
+            release_first.set()
+            with self.assertRaisesRegex(RuntimeError, "无法连接到 MCP server"):
+                await asyncio.wait_for(first_task, timeout=1)
+            self.assertEqual(
+                await asyncio.wait_for(second_task, timeout=1), ["retried-tool"]
+            )
+
+        self.assertEqual(call_count, 2)
+        self.assertEqual(manager._creating_sessions, {})
+        await manager.close()
+
     async def test_close_session_returns_false_for_unknown_server(self) -> None:
         """未注册 provider 时 `close_session` 直接返回 False，不抛异常。"""
 
