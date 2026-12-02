@@ -1,7 +1,15 @@
-"""H5 客户端使用的只读测试产物预览与下载路由。"""
+"""H5 客户端使用的只读测试产物预览与下载路由。
+
+`build_artifact_http_app()` 由 `app.py` 在启动时调用，经 `langgraph.json` 的 `http.app`
+挂到 LangGraph Server 上，H5 页面通过同源 `/api/artifacts/*` 访问。路由只读，并把可访问范围
+收敛到自动化工程根目录下本产品写出的测试、报告和日志树；每次请求都会记录
+`【产物@@预览】`、`【产物@@下载】`、`【产物@@图片】` 日志（只记相对路径、状态码和耗时，
+不记录文件内容），便于排查线上访问与拒绝情况。
+"""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from html import escape
 import anyio
@@ -9,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 from urllib.parse import quote, urlencode
 
 from starlette.applications import Starlette
@@ -19,12 +28,18 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 from deep_agent.core.config import get_settings
+from deep_agent.core.runtime_logging import get_logger, log_title
+
+
+logger = get_logger(__name__)
 
 
 _LOCATION_SUFFIX = re.compile(r":\d+(?::\d+)?$")
 _MAX_QUERY_CHARS = 4096
 _MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024
 _MAX_IMAGE_PREVIEW_BYTES = 25 * 1024 * 1024
+# 日志里请求路径的最大保留长度，防止超长查询参数刷屏。
+_MAX_LOGGED_PATH_CHARS = 300
 _TEXT_SUFFIXES = frozenset(
     {
         ".css", ".csv", ".html", ".htm", ".js", ".json", ".jsx", ".log",
@@ -93,10 +108,14 @@ _SCHEDULER_LOG_FILE = "scheduler-service.log"
 
 
 def _not_found() -> HTTPException:
+    """统一的 404 异常：不存在和不允许公开返回同一结果，避免泄露文件是否存在。"""
+
     return HTTPException(404, "产物不存在或不可公开")
 
 
 def _security_headers() -> dict[str, str]:
+    """预览页和文件响应共用的安全响应头：禁缓存、禁脚本、禁 MIME 嗅探、只允许同源嵌入。"""
+
     return {
         "Cache-Control": "no-store",
         "Content-Security-Policy": (
@@ -111,12 +130,16 @@ def _security_headers() -> dict[str, str]:
 
 @dataclass(frozen=True, slots=True)
 class _PublicChild:
+    """目录列表中已通过白名单复核的一个子项。"""
+
     path: Path
     is_directory: bool
 
 
 @dataclass(frozen=True, slots=True)
 class _OpenedArtifact:
+    """已用 no-follow 方式打开并核对过 inode 的文件描述符，由响应负责关闭。"""
+
     path: Path
     descriptor: int
     stat_result: os.stat_result
@@ -211,12 +234,16 @@ class ArtifactResolver:
         return self._validated_path(relative)
 
     def revalidate_file(self, path: Path) -> tuple[Path, os.stat_result]:
+        """复核路径并要求它是普通文件，目录返回 400。"""
+
         resolved, path_stat = self.revalidate(path)
         if not stat.S_ISREG(path_stat.st_mode):
             raise HTTPException(400, "目录不支持下载")
         return resolved, path_stat
 
     def revalidate_directory(self, path: Path) -> tuple[Path, os.stat_result]:
+        """复核路径并要求它是目录，文件返回 400。"""
+
         resolved, path_stat = self.revalidate(path)
         if not stat.S_ISDIR(path_stat.st_mode):
             raise HTTPException(400, "文件不是目录")
@@ -377,9 +404,8 @@ class ArtifactResolver:
         if any(not part or part.startswith(".") for part in parts):
             raise _not_found()
 
-        # `/data/projects` itself lists project directories. It deliberately does not
-        # expose direct files, so a project-level .env, id_rsa, or config JSON cannot
-        # become public merely because it has a familiar suffix.
+        # 产物根目录本身只列出项目目录，刻意不公开根目录和项目目录下的直接文件，
+        # 这样项目级 .env、id_rsa 或配置 JSON 不会因为扩展名常见就被公开。
         if not parts:
             if not is_directory:
                 raise _not_found()
@@ -444,10 +470,14 @@ class ArtifactResolver:
 
 
 def _artifact_query(path: Path, root: Path) -> str:
+    """生成预览页内部链接使用的相对路径查询串。"""
+
     return urlencode({"path": path.relative_to(root).as_posix()})
 
 
 def _page(title: str, body: str) -> HTMLResponse:
+    """把已转义的正文包成带安全响应头的简单预览页面。"""
+
     document = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -475,6 +505,8 @@ def _page(title: str, body: str) -> HTMLResponse:
 
 
 async def _read_opened_text(opened: _OpenedArtifact) -> str:
+    """在线程池中读取不超过预览上限的文本内容，读完关闭描述符。"""
+
     try:
         data = bytearray()
         while len(data) <= _MAX_TEXT_PREVIEW_BYTES:
@@ -498,6 +530,8 @@ def _descriptor_response(
     content_disposition_type: str,
     filename: str | None = None,
 ) -> _DescriptorFileResponse:
+    """用统一安全响应头构造按描述符流式发送的文件响应。"""
+
     return _DescriptorFileResponse(
         opened,
         media_type=media_type,
@@ -507,11 +541,58 @@ def _descriptor_response(
     )
 
 
+def _logged_route(
+    step: str, handler: Callable[[Request], Awaitable[Response]]
+) -> Callable[[Request], Awaitable[Response]]:
+    """给产物路由加上访问日志，记录相对路径、状态码和耗时。
+
+    由 `build_artifact_http_app` 包装三个路由时调用。被白名单拒绝或参数非法的请求记为
+    warning，其余异常保持原样抛出交给框架处理；日志只包含请求参数，不包含文件内容。
+    """
+
+    async def logged(request: Request) -> Response:
+        started = time.perf_counter()
+        requested_path = request.query_params.get("path", "")[:_MAX_LOGGED_PATH_CHARS]
+        base_dir = request.query_params.get("base_dir")
+        try:
+            response = await handler(request)
+        except HTTPException as exc:
+            logger.warning(
+                "%s 产物请求被拒绝 status=%s path=%s base_dir=%s elapsed_ms=%s reason=%s",
+                log_title("产物", step),
+                exc.status_code,
+                requested_path,
+                base_dir[:_MAX_LOGGED_PATH_CHARS] if base_dir else None,
+                round((time.perf_counter() - started) * 1000, 1),
+                exc.detail,
+            )
+            raise
+        logger.info(
+            "%s 产物请求完成 status=%s path=%s base_dir=%s elapsed_ms=%s",
+            log_title("产物", step),
+            response.status_code,
+            requested_path,
+            base_dir[:_MAX_LOGGED_PATH_CHARS] if base_dir else None,
+            round((time.perf_counter() - started) * 1000, 1),
+        )
+        return response
+
+    return logged
+
+
 def build_artifact_http_app(root: Path | None = None) -> Starlette:
-    """构建由 LangGraph 自定义 HTTP 配置挂载的只读路由应用。"""
+    """构建由 LangGraph 自定义 HTTP 配置挂载的只读路由应用。
+
+    由 `app.py` 启动时调用；`root` 只在测试中显式传入，生产环境使用配置中的自动化工程根目录。
+    """
 
     resolver = ArtifactResolver(
         root or get_settings().resolved_default_automation_project_root
+    )
+    logger.info(
+        "%s 只读产物路由初始化完成 root=%s",
+        log_title("初始化", "产物路由"),
+        resolver.root,
     )
 
     async def preview(request: Request) -> Response:
@@ -592,9 +673,13 @@ def build_artifact_http_app(root: Path | None = None) -> Starlette:
 
     return Starlette(
         routes=[
-            Route("/artifacts/preview", preview, methods=["GET"]),
-            Route("/artifacts/download", download, methods=["GET"]),
-            Route("/artifacts/raw", raw_image, methods=["GET"]),
+            Route(
+                "/artifacts/preview", _logged_route("预览", preview), methods=["GET"]
+            ),
+            Route(
+                "/artifacts/download", _logged_route("下载", download), methods=["GET"]
+            ),
+            Route("/artifacts/raw", _logged_route("图片", raw_image), methods=["GET"]),
         ]
     )
 

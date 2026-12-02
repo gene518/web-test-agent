@@ -20,7 +20,7 @@ H5 可以启动 Agent、消耗模型额度并查看测试产物，但 Web 入口
 
 需要从其他设备访问时，可将 `H5_BIND_ADDRESS` 改为 `0.0.0.0`，但只能部署在 VPS 防火墙白名单、可信 VPN 或其他受控网络中。当前目标使用 HTTP 且没有入口认证；直接暴露到不可信公网前必须增加 HTTPS 和外层访问控制。
 
-Artifact HTTP 接口只读，并将目标约束到 `/data/projects` 的真实路径；目录穿越、符号链接逃逸、隐藏目录、`node_modules`、认证状态和常见密钥文件均返回 404。HTML、SVG 等主动内容不会直接以内联原始响应执行。
+Artifact HTTP 接口只读，并将目标约束到 `/data/projects` 的真实路径；目录穿越、符号链接逃逸、隐藏目录、`node_modules`、认证状态和常见密钥文件均返回 404。HTML、SVG 等主动内容不会直接以内联原始响应执行。每次预览、下载和图片请求都会在 Agent 容器日志中记录 `【产物@@预览】`、`【产物@@下载】` 或 `【产物@@图片】`（相对路径、状态码和耗时，不含文件内容），被拒绝的请求记为 WARNING，可用 `bash start/container/start-container.sh logs agent` 排查。
 
 ### 腾讯云域名入口
 

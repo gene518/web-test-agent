@@ -195,3 +195,34 @@ def test_raw_route_only_serves_small_raster_images(tmp_path: Path) -> None:
     assert image_response.status_code == 200
     assert image_response.headers["content-type"].startswith("image/png")
     assert html_response.status_code == 404
+
+
+def test_artifact_requests_are_logged_without_file_content(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    project = _project(tmp_path)
+    artifact = project / "test_case" / "demo" / "aaa_demo.md"
+    artifact.write_text("secret-body-should-not-be-logged", encoding="utf-8")
+    (project / ".env").write_text("API_KEY=x", encoding="utf-8")
+    client = TestClient(build_artifact_http_app(tmp_path))
+
+    with caplog.at_level("INFO", logger="deep_agent.http_artifacts"):
+        allowed = client.get(
+            "/artifacts/preview", params={"path": "project/test_case/demo/aaa_demo.md"}
+        )
+        denied = client.get("/artifacts/download", params={"path": "project/.env"})
+
+    assert allowed.status_code == 200
+    assert denied.status_code == 404
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "【产物@@预览】" in message and "status=200" in message for message in messages
+    )
+    denied_records = [
+        record
+        for record in caplog.records
+        if "【产物@@下载】" in record.getMessage()
+    ]
+    assert denied_records and denied_records[0].levelname == "WARNING"
+    assert "status=404" in denied_records[0].getMessage()
+    assert all("secret-body-should-not-be-logged" not in message for message in messages)
