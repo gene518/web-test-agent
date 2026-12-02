@@ -308,7 +308,7 @@ PY
 ## 11. 当前实现限制
 
 - 只支持五段 Cron，不支持秒级 Cron。
-- 调度服务是单进程内存去重；重启服务后 `_last_scheduled_minutes` 会清空。
+- 调度服务是单进程内存去重；重启服务后 `ScheduledDueRunCollector`（`scheduler/due_runs.py`）中的 `_last_scheduled_minutes` 会清空。
 - 所有到点任务串行执行，没有并发执行策略。
 - 队列没有最大长度限制；高频任务或长耗时任务可能堆积。
 - Scheduler Agent 每个项目维护一个系统托管任务，不支持用户自定义任务 ID，也不提供删除任务能力。
