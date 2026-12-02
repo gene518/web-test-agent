@@ -107,15 +107,6 @@ class RecordingStageAgent:
         }
 
 
-class LegacyFinalizeTurnMaster:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def execute(self, state, config=None):  # noqa: ANN001
-        self.calls += 1
-        return {"next_action": "finalize_turn"}
-
-
 def _plan_stage_result(*, status: str = "success", key: str = "plan:run-1") -> dict:
     artifact = {
         "artifact_id": "plan-artifact-1",
@@ -401,7 +392,7 @@ class FinalizerNodeTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(edges.count((source, target)), 1)
         self.assertFalse(any("finalize_turn" in node_name for node_name in graph.nodes))
 
-    async def test_complete_pipeline_finalizes_each_stage_once_and_legacy_route_ends(
+    async def test_complete_pipeline_finalizes_each_stage_once(
         self,
     ) -> None:
         master = PipelineMasterService()
@@ -456,59 +447,6 @@ class FinalizerNodeTestCase(unittest.IsolatedAsyncioTestCase):
             [summary["stage"] for summary in result["completed_stage_summaries"]],
             ["plan", "generator", "healer"],
         )
-
-        legacy_master = LegacyFinalizeTurnMaster()
-        legacy_specialist_calls: list[str] = []
-        legacy_finalizer = FakeFinalizerAgent()
-        with (
-            patch(
-                "deep_agent.web_autotest_agent_workflow.get_settings",
-                return_value=AppSettings(_env_file=None),
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.MasterAgent",
-                return_value=object(),
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.build_master_graph",
-                return_value=legacy_master.execute,
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.PlanAgent",
-                return_value=RecordingStageAgent("plan", legacy_specialist_calls),
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.GeneratorAgent",
-                return_value=RecordingStageAgent(
-                    "generator", legacy_specialist_calls
-                ),
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.HealerAgent",
-                return_value=RecordingStageAgent("healer", legacy_specialist_calls),
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.SchedulerAgent",
-                return_value=noop_agent,
-            ),
-            patch(
-                "deep_agent.web_autotest_agent_workflow.FinalizerAgent",
-                return_value=legacy_finalizer,
-            ),
-        ):
-            legacy_graph = build_web_autotest_agent_workflow()
-
-        legacy_result = await legacy_graph.ainvoke(
-            {
-                "messages": [HumanMessage(content="恢复旧 checkpoint")],
-                "next_action": "finalize_turn",
-            }
-        )
-
-        self.assertEqual(legacy_master.calls, 1)
-        self.assertEqual(legacy_result["next_action"], "finalize_turn")
-        self.assertEqual(legacy_specialist_calls, [])
-        self.assertEqual(legacy_finalizer.calls, [])
 
 
 if __name__ == "__main__":

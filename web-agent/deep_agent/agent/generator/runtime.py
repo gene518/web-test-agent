@@ -43,47 +43,27 @@ from deep_agent.core.runtime_logging import (
 class GeneratorRuntimeHelper:
     """Generator 阶段的运行期助手。
 
-    同时承担两类职责：
-    - `run(...)`：消费 Agent 提供的 Deep Agent 实例，按事件流完成脚本生成与产物校验。
-    - `update_generator_write_state` / `build_stage_artifact` / `is_expected_browser_close_error`
-      等纯函数：独立于事件循环，方便单元测试单独验证。
-
-    构造时可以选择两种方式：
-    - `GeneratorRuntimeHelper(normalize_files=..., log_truncate=..., tool_output_is_error=...)`:
-      纯粹用回调注入的模式，兼容旧测试。
-    - `GeneratorRuntimeHelper.from_agent(agent=..., settings=...)`:
-      由 Agent 复用其 mixin 能力，适合在 Agent `_run_deep_agent` 中直接调用 `run(...)`。
+    由 `GeneratorAgent._run_deep_agent` 创建并调用 `run(...)`：消费 Agent 提供的
+    Deep Agent 实例，按事件流跟踪 `generator_write_test` 与工作区写文件，最终校验期望脚本
+    全部真实落盘并产出阶段结果。构造方式与 Plan / Healer 的运行时助手保持一致，
+    只接收 Agent 与应用配置两个依赖。
     """
 
-    @classmethod
-    def from_agent(
-        cls, *, agent: Any, settings: AppSettings
-    ) -> "GeneratorRuntimeHelper":
-        """基于 Agent 的 mixin 能力构造 helper，省去手动注入回调。"""
+    def __init__(self, *, agent: Any, settings: AppSettings) -> None:
+        """保留 Agent 与应用配置引用，供事件流循环和落盘校验复用。
 
-        helper = cls(
-            normalize_files=agent._normalized_test_plan_files,
-            log_truncate=agent.log_truncate,
-            tool_output_is_error=agent._tool_output_is_error,
+        Args:
+            agent: 当前 `GeneratorAgent` 实例，提供文件归一化、日志截断和工具判错能力。
+            settings: 应用运行配置，用于调试日志和递归上限等运行参数。
+        """
+
+        self._agent = agent
+        self._settings = settings
+        self._normalize_files: Callable[[Any], list[str]] = (
+            agent._normalized_test_plan_files
         )
-        helper._agent = agent
-        helper._settings = settings
-        return helper
-
-    def __init__(
-        self,
-        *,
-        normalize_files: Callable[[Any], list[str]],
-        log_truncate: Callable[[Any], str],
-        tool_output_is_error: Callable[[Any], bool],
-    ) -> None:
-        self._normalize_files = normalize_files
-        self._log_truncate = log_truncate
-        self._tool_output_is_error = tool_output_is_error
-        # 下面两个字段只在 `from_agent` 构造的 `run(...)` 路径下使用；
-        # 纯函数式用法（旧测试注入回调）不会访问，因此允许为 None。
-        self._agent: Any | None = None
-        self._settings: AppSettings | None = None
+        self._log_truncate: Callable[[Any], str] = agent.log_truncate
+        self._tool_output_is_error: Callable[[Any], bool] = agent._tool_output_is_error
 
     async def run(
         self,
@@ -98,11 +78,6 @@ class GeneratorRuntimeHelper:
         Playwright MCP 会话由 `BaseSpecialistAgent.execute()` 在整个阶段结束时统一关闭，
         因此准备上下文或最终汇总失败时也能覆盖到同一套清理逻辑。
         """
-
-        if self._agent is None or self._settings is None:
-            raise RuntimeError(
-                "GeneratorRuntimeHelper.run 只能在 `from_agent(...)` 构造的实例上调用。"
-            )
 
         return await self._run_event_loop(
             specialist_agent=specialist_agent,

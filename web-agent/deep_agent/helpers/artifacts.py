@@ -43,7 +43,6 @@ from deep_agent.helpers.artifact_helpers.pipeline import (
     summarize_latest_artifacts,
 )
 from deep_agent.helpers.artifact_helpers.summaries import (
-    build_final_turn_summary,
     build_stage_summary,
 )
 
@@ -58,7 +57,6 @@ __all__ = [
     "WorkspaceManifest",
     "append_artifact_history",
     "append_stage_summary",
-    "build_final_turn_summary",
     "build_stage_summary",
     "clear_current_turn_buffers",
     "current_stage_from_pipeline",

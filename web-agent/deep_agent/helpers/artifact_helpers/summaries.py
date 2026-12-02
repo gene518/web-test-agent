@@ -56,38 +56,6 @@ def build_stage_summary(
     )
 
 
-def build_final_turn_summary(pending_stage_summaries: Any) -> str:
-    """构建当前轮最终展示给用户的单条回复。"""
-
-    if not isinstance(pending_stage_summaries, list) or not pending_stage_summaries:
-        return "当前轮次已结束，但没有可汇总的阶段结果。"
-
-    entries: list[dict[str, Any]] = []
-    for summary in pending_stage_summaries:
-        if not isinstance(summary, dict):
-            continue
-        entries.append(summary)
-
-    blocks: list[str] = []
-    is_multi_stage = len(entries) > 1
-    for summary in entries:
-        text = str(summary.get("text") or "").strip()
-        if text:
-            blocks.append(_without_follow_up_lines(text) if is_multi_stage else text)
-    if not blocks:
-        return "当前轮次已结束，但没有可汇总的阶段结果。"
-
-    if is_multi_stage:
-        statuses = [str(entry.get("status") or "").strip().lower() for entry in entries]
-        if statuses and all(status == "success" for status in statuses):
-            blocks.append("**完成状态**\n- 当前请求已完成，无需补充信息。")
-        else:
-            blocks.append(
-                "**执行状态**\n- 当前请求未完整完成，请根据失败阶段的具体说明处理后重试。"
-            )
-    return "\n\n".join(blocks)
-
-
 def _build_plan_stage_summary(
     artifact: ArtifactHistoryEntry, *, include_follow_up: bool
 ) -> str:
@@ -176,17 +144,6 @@ def _build_healer_stage_summary(
     if include_follow_up:
         lines.append(f"- 可选后续操作：{_next_stage_input_hint('healer', artifact)}")
     return "\n".join(lines)
-
-
-def _without_follow_up_lines(text: str) -> str:
-    """兼容旧 checkpoint：多阶段最终汇总时移除历史阶段建议。"""
-
-    follow_up_prefixes = ("- 下一阶段建议输入：", "- 可选后续操作：")
-    return "\n".join(
-        line
-        for line in text.splitlines()
-        if not line.strip().startswith(follow_up_prefixes)
-    ).strip()
 
 
 def _plan_target_files_from_artifact(artifact: ArtifactHistoryEntry) -> list[str]:

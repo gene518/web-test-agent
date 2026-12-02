@@ -128,22 +128,14 @@ def build_web_autotest_agent_workflow(*, checkpointer: Any | None = None):
     return compiled_workflow
 
 
-# 保留旧函数名作为兼容入口，避免已有测试或外部脚本仍按历史名称导入时直接失效。
-build_workflow = build_web_autotest_agent_workflow
-
-
 def _route_after_master(state: WorkflowState, config: RunnableConfig | None = None) -> str:
     """根据 Master 子图输出选择主工作流下一跳。
 
     该函数只由主工作流条件边调用，消费 Master 子图写入的 `next_action`，最终保证主图
-    路由到已声明的 Specialist 节点、汇总节点或结束分支。
+    只路由到已声明的 Specialist 节点或结束分支；任何未声明的值都一律结束本轮。
     """
 
     next_action = state.get("next_action", "end")
-    # 旧 checkpoint 可能仍携带已经废弃的整体汇总路由；恢复后直接结束，
-    # 不能再次调用 Finalizer 复述已显示过的阶段结果。
-    if next_action == "finalize_turn":
-        next_action = "end"
     if next_action not in {
         "plan",
         "generator",

@@ -209,7 +209,7 @@ class GeneratorAgent(BaseSpecialistAgent):
     ) -> WorkflowState:
         """将事件流运行委托给 `GeneratorRuntimeHelper`，保持 Agent 类职责单一。"""
 
-        return await GeneratorRuntimeHelper.from_agent(agent=self, settings=self._settings).run(
+        return await GeneratorRuntimeHelper(agent=self, settings=self._settings).run(
             specialist_agent=specialist_agent,
             state=state,
             execution_context=execution_context,

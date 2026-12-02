@@ -6,8 +6,7 @@ from deep_agent.helpers import artifacts
 def test_helpers_artifacts_facade_exports_public_helpers() -> None:
     expected_names = [
         "append_artifact_history",
-        "build_final_turn_summary",
-        "build_stage_summary",
+            "build_stage_summary",
         "extract_expected_generator_test_scripts_from_plan_files",
         "extract_generator_artifact_from_writes_and_snapshot",
         "extract_healer_artifact_from_snapshot_and_runs",

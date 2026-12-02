@@ -84,8 +84,6 @@ def _route_after_intent(state: WorkflowState, config: RunnableConfig | None = No
     """
 
     next_action = state.get("next_action", "end")
-    if next_action == "finalize_turn":
-        next_action = "end"
     if next_action not in {
         "resolve_stage_files",
         "complete_params",
