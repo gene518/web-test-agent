@@ -80,6 +80,8 @@ web-test-agent/  # 仓库根目录。
 │   │   │       ├── workspace.py  # `SpecialistWorkspaceMixin`，处理项目目录和文件权限。
 │   │   │       ├── display.py  # `SpecialistDisplayMixin`，处理阶段展示消息和总结。
 │   │   │       ├── logging.py  # `SpecialistLoggingMixin`，处理事件日志和异常截断。
+│   │   │       ├── prompt.py  # `SpecialistPromptMixin`，按“静态片段 → 项目规范 → 查询约束 → 运行上下文”拼装 system prompt。
+│   │   │       ├── mcp_session.py  # `SpecialistMCPSessionMixin`，阶段结束时兜底关闭本次执行的 Playwright MCP 会话。
 │   │   │       ├── input_resolution.py  # Specialist 输入归一化与 workspace 边界校验（通用入口）。
 │   │   │       └── browser_close.py  # 统一识别 Playwright 浏览器关闭后的预期异常。
 │   │   ├── agent/  # Master、Plan、Generator、Healer、Scheduler 等智能体实现。
@@ -101,7 +103,8 @@ web-test-agent/  # 仓库根目录。
 │   │   │   │   └── runtime.py  # `PlanRuntimeHelper`，承担事件流监听、`planner_save_plan` 状态机和产物抽取。
 │   │   │   ├── generator/
 │   │   │   │   ├── generator_agent.py  # `GeneratorAgent`，阶段入口，只承担配置、参数校验、workspace、prompt、权限。
-│   │   │   │   └── runtime.py  # `GeneratorRuntimeHelper`，承担事件流监听、写文件状态机和脚本落盘校验。
+│   │   │   │   ├── runtime.py  # `GeneratorRuntimeHelper`，承担事件流监听、写文件状态机和脚本落盘校验。
+│   │   │   │   └── plan_finalization.py  # 脚本全部落盘后把 aaaplanning 计划迁到正式脚本目录。
 │   │   │   ├── healer/
 │   │   │   │   ├── healer_agent.py  # `HealerAgent`，阶段入口，只承担配置、参数校验、workspace、prompt、权限。
 │   │   │   │   └── runtime.py  # `HealerRuntimeHelper`，承担事件流监听、验证范围采集和调试产物抽取。
@@ -126,13 +129,15 @@ web-test-agent/  # 仓库根目录。
 │   │   │   ├── analysis.py  # Playwright 输出解析、失败/重试原因归类。
 │   │   │   ├── report_models.py  # Scheduler 总结报告的结构化数据契约。
 │   │   │   ├── runner.py  # Playwright 子进程执行、超时与进程树清理。
-│   │   │   ├── service.py  # Cron 扫描、misfire 补偿、队列治理与服务生命周期。
+│   │   │   ├── service.py  # `SchedulerService`，配置轮询、队列治理与服务生命周期。
+│   │   │   ├── due_runs.py  # `ScheduledDueRunCollector`，Cron 命中、misfire 补偿与同分钟去重。
 │   │   │   ├── summary.py  # 执行后总结、历史聚合及 JSON/Markdown 报告落盘。
 │   │   │   ├── logs.py  # 项目级 Scheduler 运行日志写入。
 │   │   │   ├── paths.py  # 项目、测试目标与日志路径的边界校验。
 │   │   │   └── store.py  # 调度配置原子读写与任务更新。
 │   │   ├── tools/  # MCP 与 Playwright 工具接入。
-│   │   │   ├── mcp_manager.py  # `MCPServerProvider`、`_CachedToolsSession`、`MCPToolsManager`（通用编排，无业务特例）。
+│   │   │   ├── mcp_manager.py  # `MCPServerProvider`、`_CachedToolsSession`、`MCPToolsManager`（会话生命周期与缓存，无业务特例）。
+│   │   │   ├── mcp_tool_adapter.py  # 工具分页拉取、白名单筛选、LangChain 转换和结构化错误包装。
 │   │   │   ├── tool_error_handling.py  # `GenericMCPToolErrorPolicy`，统一工具错误包装。
 │   │   │   ├── tool_invocation.py  # 工具输出判错、直接调用底层实现等通用辅助。
 │   │   │   └── playwright/
@@ -157,7 +162,7 @@ web-test-agent/  # 仓库根目录。
 - Specialist 分层约定：`*_agent.py` 只承担"阶段配置 + 参数校验 + workspace 解析 + prompt + 写权限"这类静态职责；事件流监听、工具状态机、产物抽取等运行期逻辑放在同目录下的 `runtime.py`（`PlanRuntimeHelper` / `GeneratorRuntimeHelper` / `HealerRuntimeHelper`）里，分层方式与 Master 的 `master_agent.py + master_graph.py + nodes/*.py` 保持一致。
 - 通用输入与异常识别：Specialist 规范化的输入解析、workspace 边界校验、浏览器关闭预期异常识别等能力统一放在 `helpers/specialist_helpers/` 下的 `input_resolution.py` 与 `browser_close.py`，不再在各阶段重复实现。
 - 阶段智能体：`PlanAgent` 负责生成测试计划，`GeneratorAgent` 负责生成脚本，`HealerAgent` 负责修复失败脚本，`SchedulerAgent` 负责把自然语言定时需求转换为配置更新。
-- 工具与调度层：`MCPToolsManager` 只做通用编排（会话复用、白名单解析、错误处理器补齐），`MCPServerProvider.post_process_tool` 钩子承担各 server 的业务规则，例如 Playwright 的 `planner_save_plan` 路径校验与缺父目录自动重建（见 `tools/playwright/planner_save_plan_wrapper.py`）；`SchedulerService`、`PlaywrightTaskRunner`、`PendingScheduledRun`、`ScheduledRunResult` 负责定时任务的扫描、排队和执行；`CronExpression` 与 `CronField` 负责 Cron 解析与命中判断。
+- 工具与调度层：`MCPToolsManager` 只做会话生命周期编排（会话建立、复用和关闭），白名单解析、工具转换和错误处理器补齐由 `mcp_tool_adapter.py` 完成，`MCPServerProvider.post_process_tool` 钩子承担各 server 的业务规则，例如 Playwright 的 `planner_save_plan` 路径校验与缺父目录自动重建（见 `tools/playwright/planner_save_plan_wrapper.py`）；`SchedulerService`、`ScheduledDueRunCollector`、`PlaywrightTaskRunner`、`PendingScheduledRun`、`ScheduledRunResult` 负责定时任务的扫描、到期计算、排队和执行；`CronExpression` 与 `CronField` 负责 Cron 解析与命中判断。
 
 ## 4. 运行架构图
 

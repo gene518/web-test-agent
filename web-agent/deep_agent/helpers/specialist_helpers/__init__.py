@@ -4,6 +4,8 @@
 - `SpecialistExecutionContext` / `SpecialistRuntimeConfig` 承载运行时配置。
 - `SpecialistDisplayMixin` / `SpecialistWorkspaceMixin` / `SpecialistLoggingMixin`
   拆分展示、workspace 边界、日志这三块非主流程的能力。
+- `SpecialistPromptMixin` 负责 system prompt 分段拼装，`SpecialistMCPSessionMixin`
+  负责阶段结束时关闭本次执行的 Playwright MCP 会话。
 - `input_resolution` / `browser_close` 提供跨 Specialist 的输入归一化与异常识别。
 
 调用方是 `BaseSpecialistAgent` 及三个 Specialist 子类；通过集中在这里暴露一组稳定入口，
@@ -22,6 +24,8 @@ from deep_agent.helpers.specialist_helpers.input_resolution import (
     resolve_workspace_scoped_files,
 )
 from deep_agent.helpers.specialist_helpers.logging import SpecialistLoggingMixin
+from deep_agent.helpers.specialist_helpers.mcp_session import SpecialistMCPSessionMixin
+from deep_agent.helpers.specialist_helpers.prompt import SpecialistPromptMixin
 from deep_agent.helpers.specialist_helpers.types import SpecialistExecutionContext, SpecialistRuntimeConfig
 from deep_agent.helpers.specialist_helpers.workspace import (
     SpecialistWorkspaceMixin,
@@ -37,6 +41,8 @@ __all__ = [
     "SpecialistDisplayMixin",
     "SpecialistExecutionContext",
     "SpecialistLoggingMixin",
+    "SpecialistMCPSessionMixin",
+    "SpecialistPromptMixin",
     "SpecialistRuntimeConfig",
     "SpecialistWorkspaceMixin",
     "bundled_demo_template_dir",

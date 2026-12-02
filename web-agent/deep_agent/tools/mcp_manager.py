@@ -2,7 +2,8 @@
 
 这个模块的核心目的，是把"如何连接 MCP、如何按 workspace 复用会话、如何把工具定义转换成
 LangChain Tool"这些底层细节收口，避免上层 Agent 自己管理连接生命周期和缓存一致性。
-本模块只负责通用编排；工具级别的业务规则（例如 Playwright 的 `planner_save_plan` 路径
+本模块只负责会话生命周期与缓存编排；工具定义的白名单筛选、LangChain 转换和错误包装放在
+`mcp_tool_adapter.py`；工具级别的业务规则（例如 Playwright 的 `planner_save_plan` 路径
 校验和缺父目录重试）由具体 provider 的 `post_process_tool` 钩子承担。
 """
 
@@ -16,21 +17,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain_mcp_adapters.tools import convert_mcp_tool_to_langchain_tool
-from pydantic import ValidationError
-from pydantic.v1 import ValidationError as ValidationErrorV1
 
 from deep_agent.core.cancellation import is_langgraph_user_cancellation
 from deep_agent.core.config import AppSettings
 from deep_agent.core.runtime_logging import get_logger, log_title, summarize_settings
-from deep_agent.tools.tool_error_handling import (
-    DEFAULT_MCP_TOOL_ERROR_POLICY,
-    MCPToolErrorPolicy,
-    build_structured_tool_error,
-    normalize_tool_error_message,
-)
+from deep_agent.tools.mcp_tool_adapter import build_allowed_tools, list_mcp_tools
+from deep_agent.tools.tool_error_handling import MCPToolErrorPolicy
 
 
 logger = get_logger(__name__)
@@ -163,7 +157,7 @@ class MCPToolsManager:
             provider, normalized_workspace, session_id
         )
         try:
-            return self._build_allowed_tools(
+            return build_allowed_tools(
                 cached_session,
                 server_name=server_name,
                 allowed_tool_ids=allowed_tool_ids,
@@ -465,7 +459,7 @@ class MCPToolsManager:
 
             # 这里把 session 放进 `AsyncExitStack`，目的是让关闭逻辑统一交给 manager 托管。
             session = await stack.enter_async_context(client.session(server_name))
-            tool_specs = await self._list_mcp_tools(session)
+            tool_specs = await list_mcp_tools(session)
 
             # 先把工具定义按名字建索引，目的是后续 allowlist 可以 O(1) 校验和取用。
             tool_names: list[str] = []
@@ -522,228 +516,6 @@ class MCPToolsManager:
             len(tool_names),
         )
         return cached_session
-
-    def _build_allowed_tools(
-        self,
-        cached_session: _CachedToolsSession,
-        *,
-        server_name: str,
-        allowed_tool_ids: Sequence[str] | None,
-    ) -> list[BaseTool]:
-        """按精确工具标识返回当前 Agent 可见的 MCP 工具。
-
-        这里之所以单独做一层 allowlist 过滤，是为了把"server 全量暴露了什么工具"和
-        "当前 Agent 实际允许看到什么工具"这两个概念分开，降低越权调用风险。
-        """
-
-        if allowed_tool_ids is None:
-            requested_tool_names = cached_session.tool_names
-            missing_tool_ids: list[str] = []
-        else:
-            if not allowed_tool_ids:
-                return []
-            # 先把 `server/tool_name` 解析成原始工具名，目的是在进入真正转换前先把白名单合法性校验掉。
-            requested_tool_names = tuple(
-                self._parse_tool_id(server_name=server_name, tool_id=tool_id)
-                for tool_id in allowed_tool_ids
-            )
-            missing_tool_ids = [
-                tool_id
-                for tool_id, tool_name in zip(
-                    allowed_tool_ids, requested_tool_names, strict=True
-                )
-                if tool_name not in cached_session.tool_specs_by_name
-            ]
-
-        if missing_tool_ids:
-            raise RuntimeError(
-                f"MCP server `{server_name}` 缺少以下工具："
-                f"{', '.join(missing_tool_ids)}。请检查当前 MCP 工具白名单配置。"
-            )
-
-        allowed_tools: list[BaseTool] = []
-        for tool_name in requested_tool_names:
-            tool = cached_session.loaded_tools_by_name.get(tool_name)
-            if tool is None:
-                # 主链路：这里把 MCP 原始工具定义转换成 LangChain Tool，
-                # 这样上层 Agent 才能直接把它们交给 Deep Agent 使用。
-                tool = convert_mcp_tool_to_langchain_tool(
-                    cached_session.session,
-                    cached_session.tool_specs_by_name[tool_name],
-                    server_name=server_name,
-                    tool_name_prefix=False,
-                )
-                self._patch_tool_error_handlers(tool, provider=cached_session.provider)
-                tool = self._apply_provider_post_process(
-                    tool,
-                    provider=cached_session.provider,
-                    workspace_dir=cached_session.workspace_dir,
-                )
-                # provider 的 post_process 可能包成新的 StructuredTool，
-                # 这里对最终对外暴露的 tool 再做一次错误处理器补齐，保证统一。
-                self._patch_tool_error_handlers(tool, provider=cached_session.provider)
-                cached_session.loaded_tools_by_name[tool_name] = tool
-            allowed_tools.append(tool)
-
-        return allowed_tools
-
-    def _apply_provider_post_process(
-        self,
-        tool: BaseTool,
-        *,
-        provider: MCPServerProvider,
-        workspace_dir: str | None,
-    ) -> BaseTool:
-        """调用 provider 的 `post_process_tool` 钩子；provider 未实现时原样返回。"""
-
-        post_process = getattr(provider, "post_process_tool", None)
-        if post_process is None:
-            return tool
-        return post_process(tool, workspace_dir=workspace_dir)
-
-    def _patch_tool_error_handlers(
-        self, tool: BaseTool, *, provider: MCPServerProvider
-    ) -> None:
-        """为 MCP 工具统一补齐结构化错误包装。
-
-        第一阶段只在工具对象级别补 `handle_tool_error / handle_validation_error`，
-        目的是把工具调用失败从“直接抛异常打断图执行”改成“返回模型可见的错误结果”，
-        而不需要重写 LangGraph 的 `ToolNode`。
-        """
-
-        tool_error_policy = self._resolve_tool_error_policy(provider)
-        tool.handle_tool_error = (
-            lambda exc, *, tool_name=tool.name: self._wrap_tool_exception(  # type: ignore[assignment]
-                exc,
-                tool_name=tool_name,
-                tool_error_policy=tool_error_policy,
-            )
-        )
-        tool.handle_validation_error = (
-            lambda exc, *, tool_name=tool.name: self._wrap_validation_error(  # type: ignore[assignment]
-                exc,
-                tool_name=tool_name,
-                tool_error_policy=tool_error_policy,
-            )
-        )
-
-    def _wrap_tool_exception(
-        self,
-        exc: ToolException,
-        *,
-        tool_name: str,
-        tool_error_policy: MCPToolErrorPolicy,
-    ) -> str:
-        """把工具执行错误变成结构化 JSON 字符串。"""
-
-        error_message = normalize_tool_error_message(exc)
-        return self._wrap_tool_failure(
-            tool_name=tool_name,
-            tool_error_policy=tool_error_policy,
-            error_type=tool_error_policy.classify_tool_error(error_message),
-            error_message=error_message,
-        )
-
-    def _wrap_validation_error(
-        self,
-        exc: ValidationError | ValidationErrorV1,
-        *,
-        tool_name: str,
-        tool_error_policy: MCPToolErrorPolicy,
-    ) -> str:
-        """把工具参数错误变成结构化 JSON 字符串。"""
-
-        return self._wrap_tool_failure(
-            tool_name=tool_name,
-            tool_error_policy=tool_error_policy,
-            error_type="TOOL_ARGS_INVALID",
-            error_message=normalize_tool_error_message(exc),
-        )
-
-    def _wrap_tool_failure(
-        self,
-        *,
-        tool_name: str,
-        tool_error_policy: MCPToolErrorPolicy,
-        error_type: str,
-        error_message: str,
-    ) -> str:
-        """统一生成结构化工具失败结果，并记录包装日志。"""
-
-        try:
-            wrapped_error = build_structured_tool_error(
-                tool_name=tool_name,
-                error_type=error_type,
-                error_message=error_message,
-                tool_error_policy=tool_error_policy,
-            )
-        except Exception as wrap_exc:  # noqa: BLE001
-            logger.exception(
-                "%s 结构化工具错误包装失败 tool_name=%s",
-                log_title("工具", "MCP错误"),
-                tool_name,
-            )
-            fallback_message = normalize_tool_error_message(
-                f"{error_type}: {error_message}. Wrapper failure: {wrap_exc}"
-            )
-            return build_structured_tool_error(
-                tool_name=tool_name,
-                error_type="UNKNOWN_TOOL_ERROR",
-                error_message=fallback_message,
-                tool_error_policy=DEFAULT_MCP_TOOL_ERROR_POLICY,
-            )
-
-        logger.warning(
-            "%s MCP 工具错误已包装为模型可见结果 tool_name=%s error_type=%s payload=%s",
-            log_title("工具", "MCP错误"),
-            tool_name,
-            error_type,
-            wrapped_error,
-        )
-        return wrapped_error
-
-    def _resolve_tool_error_policy(
-        self, provider: MCPServerProvider
-    ) -> MCPToolErrorPolicy:
-        """返回 provider 对应的工具错误策略。"""
-
-        policy = getattr(provider, "tool_error_policy", None)
-        if policy is None:
-            return DEFAULT_MCP_TOOL_ERROR_POLICY
-        return policy
-
-    def _parse_tool_id(self, *, server_name: str, tool_id: str) -> str:
-        """把带 server 前缀的工具标识解析成 MCP 原始工具名。
-
-        强制校验前缀的目的，是避免不同 server 的工具标识混用，导致 Agent 误拿到错误来源的工具。
-        """
-
-        expected_prefix = f"{server_name}/"
-        if not tool_id.startswith(expected_prefix):
-            raise RuntimeError(
-                f"MCP 工具标识 `{tool_id}` 非法，必须使用 `{expected_prefix}` 前缀。"
-            )
-        return tool_id[len(expected_prefix) :]
-
-    async def _list_mcp_tools(self, session: Any) -> list[Any]:
-        """列出指定 MCP session 暴露的全部工具定义。
-
-        这里自己处理分页而不是假设一次拉全，目的是兼容工具较多或 server 采用分页返回的场景。
-        """
-
-        current_cursor: str | None = None
-        all_tools: list[Any] = []
-
-        # 设置一个足够高的分页上限，目的是在异常 server 行为下避免无限循环。
-        for _ in range(1000):
-            page = await session.list_tools(cursor=current_cursor)
-            if page.tools:
-                all_tools.extend(page.tools)
-            if not page.nextCursor:
-                return all_tools
-            current_cursor = page.nextCursor
-
-        raise RuntimeError("列举 MCP 工具时超过最大分页次数 1000。")
 
     def _build_provider_registry(
         self,

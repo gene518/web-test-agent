@@ -46,7 +46,7 @@
 - OpenAI 通道统一使用 Responses API，即使配置中转站 `BASE_URL` 也不自动降级为 Chat Completions。推理强度由对应角色的 `REASONING_EFFORT` 明确配置，`THINKING` 保持 `auto`；不支持的模型或参数必须通过配置校验或上游错误暴露。
 - Responses 模型历史必须保留推理项、函数调用及工具结果供后续回放；用户展示内容从原始消息生成副本，仅提取可见文本和工具结果。禁止把展示裁剪、脱敏后的副本写回模型历史，或依赖上游响应 ID 替代 LangGraph 的本地上下文。
 - 各 Agent 的模型创建统一经过 `model/factory.py`；OpenAI 初始系统指令在请求副本中转成原生 `instructions`，不要在各 Agent 单独拼接或重复发送这些指令。
-- MCP 工具的业务规则（例如 Playwright 的 `planner_save_plan` 路径校验和缺父目录重试）统一通过 provider 的 `post_process_tool` 钩子实现，不要写到 `MCPToolsManager` 通用编排层里。新增类似需求时，在对应 provider 目录下新建业务包装模块（例如 `tools/playwright/planner_save_plan_wrapper.py`）。
+- MCP 工具的业务规则（例如 Playwright 的 `planner_save_plan` 路径校验和缺父目录重试）统一通过 provider 的 `post_process_tool` 钩子实现，不要写到 `MCPToolsManager` 及 `tools/mcp_tool_adapter.py` 这一通用编排层里（前者管会话生命周期，后者管工具转换和错误包装）。新增类似需求时，在对应 provider 目录下新建业务包装模块（例如 `tools/playwright/planner_save_plan_wrapper.py`）。
 
 ## 5. 代码可维护性与日志
 

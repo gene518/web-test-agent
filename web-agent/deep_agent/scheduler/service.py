@@ -1,4 +1,8 @@
-"""独立于 Agent 的定时任务扫描与执行服务。"""
+"""独立于 Agent 的定时任务扫描与执行服务。
+
+`SchedulerService` 由 `web-agent-scheduler` 命令行入口创建并常驻运行：按轮询间隔加载配置、
+调用 `ScheduledDueRunCollector` 计算到点任务、维护有界等待队列、串行执行并在结束后生成总结报告。
+"""
 
 from __future__ import annotations
 
@@ -7,21 +11,16 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from deep_agent.core.config import AppSettings
 from deep_agent.core.runtime_logging import get_logger, log_title
-from deep_agent.scheduler.cron import CronExpression
+from deep_agent.scheduler.due_runs import ScheduledDueRunCollector
 from deep_agent.scheduler.logs import append_project_log as _append_project_log
 from deep_agent.scheduler.logs import log_timestamp as _log_timestamp
 from deep_agent.scheduler.models import ScheduledProjectConfig
-from deep_agent.scheduler.paths import (
-    resolve_scheduler_locations,
-    resolve_scheduler_log_path,
-    resolve_scheduler_project_dir,
-)
+from deep_agent.scheduler.paths import resolve_scheduler_log_path
 from deep_agent.scheduler.runner import (
     LangGraphScheduledTaskRunner,
     PendingScheduledRun,
@@ -63,11 +62,14 @@ class SchedulerService:
         )
         self._fallback_summary_node = ScheduledRunSummaryNode()
         self._summary_node = summary_node or self._fallback_summary_node
-        self._current_time_factory = current_time_factory or (
-            lambda: datetime.now().astimezone()
+        # 到期任务计算（Cron 命中、misfire 补偿、同分钟去重）由独立收集器负责，
+        # 服务本身只做队列治理和执行生命周期。
+        self._due_run_collector = ScheduledDueRunCollector(
+            settings=settings,
+            current_time_factory=current_time_factory
+            or (lambda: datetime.now().astimezone()),
         )
         self._pending_runs: deque[PendingScheduledRun] = deque()
-        self._last_scheduled_minutes: dict[tuple[str, str], str] = {}
         self._active_run: PendingScheduledRun | None = None
         self._active_run_task: asyncio.Task[ScheduledRunResult] | None = None
         self._active_run_started_at: datetime | None = None
@@ -76,7 +78,6 @@ class SchedulerService:
         self._max_pending_runs = 100
         self._misfire_grace_seconds = 300
         self._startup_logged_projects: set[str] = set()
-        self._last_checked_minutes: dict[str, datetime] = {}
         self._stop_event = asyncio.Event()
         self._lifecycle_lock = asyncio.Lock()
         self._shutdown_complete = False
@@ -128,7 +129,11 @@ class SchedulerService:
         self._max_pending_runs = config_model.scheduler.max_pending_runs
         self._misfire_grace_seconds = config_model.scheduler.misfire_grace_seconds
         await self._ensure_project_startup_logs(config_model.projects)
-        due_runs = self._collect_due_runs(config_model.projects)
+        due_runs = self._due_run_collector.collect(
+            config_model.projects,
+            task_timeout_seconds=self._task_timeout_seconds,
+            misfire_grace_seconds=self._misfire_grace_seconds,
+        )
         for run_request in due_runs:
             await self._enqueue_run(run_request)
 
@@ -184,133 +189,6 @@ class SchedulerService:
                     await self._active_run_task
             await self._harvest_finished_run()
             await self._start_next_run_if_idle()
-
-    def _collect_due_runs(
-        self, projects: list[ScheduledProjectConfig]
-    ) -> list[PendingScheduledRun]:
-        """根据当前时间计算所有到点任务。"""
-
-        due_runs: list[PendingScheduledRun] = []
-        for project_model in projects:
-            try:
-                resolved_project_dir = resolve_scheduler_project_dir(
-                    settings=self._settings,
-                    project_name=project_model.project_name,
-                    project_dir=project_model.project_dir,
-                )
-                log_file_path = resolve_scheduler_log_path(
-                    settings=self._settings,
-                    project_name=project_model.project_name,
-                    project_dir=project_model.project_dir,
-                    test_root_dir=project_model.test_root_dir,
-                )
-            except RuntimeError as exc:
-                logger.warning(
-                    "%s 跳过路径非法的调度项目 project_key=%s error=%s",
-                    log_title("执行", "调度服务"),
-                    project_model.project_key(),
-                    exc,
-                )
-                continue
-
-            project_timezone = (
-                ZoneInfo(project_model.timezone) if project_model.timezone else None
-            )
-            current_time = self._current_time_factory()
-            if project_timezone is not None:
-                current_time = current_time.astimezone(project_timezone)
-            current_minute = current_time.replace(second=0, microsecond=0)
-            resolved_test_root_dir = log_file_path.parent
-            scheduled_minutes = self._minutes_to_check(
-                project_key=str(resolved_project_dir),
-                current_minute=current_minute,
-            )
-            enabled_tasks = []
-            for task_model in project_model.tasks:
-                if not task_model.enabled:
-                    continue
-                try:
-                    resolved_locations = resolve_scheduler_locations(
-                        project_dir=resolved_project_dir,
-                        locations=task_model.locations,
-                    )
-                except RuntimeError as exc:
-                    logger.warning(
-                        "%s 跳过路径非法的调度任务 display_name=%s/%s error=%s",
-                        log_title("执行", "定时任务"),
-                        project_model.project_name or resolved_project_dir.name,
-                        task_model.task_id,
-                        exc,
-                    )
-                    continue
-                enabled_tasks.append(
-                    (
-                        task_model,
-                        CronExpression.parse(task_model.schedule),
-                        resolved_locations,
-                    )
-                )
-
-            for scheduled_minute in scheduled_minutes:
-                for task_model, cron_expression, resolved_locations in enabled_tasks:
-                    if not cron_expression.matches(scheduled_minute):
-                        continue
-                    run_request = PendingScheduledRun(
-                        project_name=project_model.project_name
-                        or resolved_project_dir.name,
-                        project_dir=resolved_project_dir,
-                        test_root_dir=resolved_test_root_dir,
-                        task_id=task_model.task_id,
-                        schedule=task_model.schedule,
-                        locations=resolved_locations,
-                        headed=task_model.headed
-                        if task_model.headed is not None
-                        else project_model.headed,
-                        timezone=project_model.timezone,
-                        scheduled_minute=scheduled_minute,
-                        log_file_path=log_file_path,
-                        timeout_seconds=self._task_timeout_seconds,
-                    )
-                    scheduled_minute_text = run_request.scheduled_minute.isoformat(
-                        timespec="minutes"
-                    )
-                    if (
-                        self._last_scheduled_minutes.get(run_request.task_key)
-                        == scheduled_minute_text
-                    ):
-                        continue
-                    self._last_scheduled_minutes[run_request.task_key] = (
-                        scheduled_minute_text
-                    )
-                    due_runs.append(run_request)
-        return due_runs
-
-    def _minutes_to_check(
-        self, *, project_key: str, current_minute: datetime
-    ) -> list[datetime]:
-        """返回本轮要检查的分钟，并补偿服务运行期间错过的短暂窗口。"""
-
-        current_timeline_minute = _to_timeline_minute(current_minute)
-        previous_timeline_minute = self._last_checked_minutes.get(project_key)
-        self._last_checked_minutes[project_key] = current_timeline_minute
-        if (
-            previous_timeline_minute is None
-            or previous_timeline_minute >= current_timeline_minute
-        ):
-            return [current_minute]
-
-        first_unchecked_minute = previous_timeline_minute + timedelta(minutes=1)
-        grace_boundary = current_timeline_minute - timedelta(
-            seconds=self._misfire_grace_seconds
-        )
-        cursor = max(first_unchecked_minute, grace_boundary).replace(
-            second=0, microsecond=0
-        )
-        result: list[datetime] = []
-        while cursor <= current_timeline_minute:
-            result.append(_from_timeline_minute(cursor, reference=current_minute))
-            cursor += timedelta(minutes=1)
-        return result or [current_minute]
 
     async def _enqueue_run(self, run_request: PendingScheduledRun) -> None:
         """把到点任务加入串行队列，并在冲突时落日志。"""
@@ -615,22 +493,6 @@ class SchedulerService:
                 ),
             )
             self._startup_logged_projects.add(project_key)
-
-
-def _to_timeline_minute(value: datetime) -> datetime:
-    """把带时区时间转成 UTC 时间轴，避免夏令时切换破坏补偿顺序。"""
-
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(UTC)
-
-
-def _from_timeline_minute(value: datetime, *, reference: datetime) -> datetime:
-    """把 UTC 时间轴上的分钟还原为项目本地时间。"""
-
-    if reference.tzinfo is None:
-        return value.replace(tzinfo=None)
-    return value.astimezone(reference.tzinfo)
 
 
 __all__ = [

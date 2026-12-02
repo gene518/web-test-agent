@@ -252,12 +252,12 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 converter,
             ),
-            patch.object(MCPToolsManager, "_patch_tool_error_handlers"),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
         ):
             tools_a_first = await manager.get_tools(
                 PLAYWRIGHT_TEST_MCP_SERVER_NAME,
@@ -310,12 +310,12 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 side_effect=fake_converter,
             ),
-            patch.object(MCPToolsManager, "_patch_tool_error_handlers"),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
         ):
             tools = await manager.get_tools(
                 PLAYWRIGHT_TEST_MCP_SERVER_NAME,
@@ -346,7 +346,7 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
         ):
             with self.assertRaisesRegex(
                 RuntimeError, "playwright-test/planner_save_plan"
@@ -377,12 +377,12 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value="custom-tool",
             ),
-            patch.object(MCPToolsManager, "_patch_tool_error_handlers"),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
         ):
             tools = await manager.get_tools(
                 "custom-mcp",
@@ -417,9 +417,9 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value=tool,
             ),
         ):
@@ -460,9 +460,9 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value=tool,
             ),
         ):
@@ -500,9 +500,9 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value=tool,
             ),
         ):
@@ -540,9 +540,9 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value=tool,
             ),
         ):
@@ -586,9 +586,9 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value=tool,
             ),
         ):
@@ -631,9 +631,9 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value=tool,
             ),
         ):
@@ -963,12 +963,12 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value="tool",
             ),
-            patch.object(MCPToolsManager, "_patch_tool_error_handlers"),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
         ):
             await manager.get_tools(
                 PLAYWRIGHT_TEST_MCP_SERVER_NAME,
@@ -1013,12 +1013,12 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value="tool",
             ),
-            patch.object(MCPToolsManager, "_patch_tool_error_handlers"),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
         ):
             for execution_scope in ("run-a", "run-b"):
                 await manager.get_tools(
@@ -1212,12 +1212,12 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(MCPToolsManager, "_list_mcp_tools", list_tools),
+            patch("deep_agent.tools.mcp_manager.list_mcp_tools", list_tools),
             patch(
-                "deep_agent.tools.mcp_manager.convert_mcp_tool_to_langchain_tool",
+                "deep_agent.tools.mcp_tool_adapter.convert_mcp_tool_to_langchain_tool",
                 return_value="new-tool",
             ),
-            patch.object(MCPToolsManager, "_patch_tool_error_handlers"),
+            patch("deep_agent.tools.mcp_tool_adapter.patch_tool_error_handlers"),
             patch.object(manager, "_ensure_session", new=observed_ensure_session),
         ):
             close_task = asyncio.create_task(
@@ -1323,9 +1323,8 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(
-                MCPToolsManager,
-                "_list_mcp_tools",
+            patch(
+                "deep_agent.tools.mcp_manager.list_mcp_tools",
                 AsyncMock(side_effect=RuntimeError("tool discovery failed")),
             ),
         ):
@@ -1351,9 +1350,8 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(
-                MCPToolsManager,
-                "_list_mcp_tools",
+            patch(
+                "deep_agent.tools.mcp_manager.list_mcp_tools",
                 AsyncMock(side_effect=UserInterrupt()),
             ),
         ):
@@ -1379,9 +1377,8 @@ class MCPManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("deep_agent.tools.mcp_manager.MultiServerMCPClient", FakeClient),
-            patch.object(
-                MCPToolsManager,
-                "_list_mcp_tools",
+            patch(
+                "deep_agent.tools.mcp_manager.list_mcp_tools",
                 AsyncMock(side_effect=asyncio.CancelledError()),
             ),
         ):

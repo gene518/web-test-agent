@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from deep_agent.helpers.specialist_helpers import SpecialistExecutionContext
 from deep_agent.helpers.specialist_helpers.browser_close import (
     is_expected_browser_close_error,
 )
+from deep_agent.agent.generator.plan_finalization import finalize_generated_plan_files
 from deep_agent.agent.state import WorkflowState
 from deep_agent.core.cancellation import is_langgraph_user_cancellation
 from deep_agent.core.config import AppSettings
@@ -367,7 +367,7 @@ class GeneratorRuntimeHelper:
         # 只有脚本集合与落盘产物都校验成功后，才把 planning 目录迁移为正式目录。
         # 失败路径必须保留原计划，确保同一对话可以修复环境后继续 Generator。
         finalized_input_files = await asyncio.to_thread(
-            self._finalize_generated_plan_files,
+            finalize_generated_plan_files,
             workspace_dir,
             input_files,
         )
@@ -405,86 +405,6 @@ class GeneratorRuntimeHelper:
         """判断异常是否为关闭浏览器后的预期错误。"""
 
         return is_expected_browser_close_error(exc)
-
-    def _finalize_generated_plan_files(
-        self,
-        workspace_dir: Path,
-        input_files: list[str],
-    ) -> list[str]:
-        """把 aaaplanning 计划文件迁移到正式脚本目录，并清理旧 planning 目录。"""
-
-        finalized_files: list[str] = []
-        for input_file in input_files:
-            relative_plan_file = self._resolve_relative_plan_file(
-                workspace_dir, input_file
-            )
-            finalized_files.append(
-                self._finalize_single_generated_plan_file(
-                    workspace_dir=workspace_dir,
-                    relative_plan_file=relative_plan_file,
-                )
-            )
-        return self._dedupe_strings(finalized_files)
-
-    def _resolve_relative_plan_file(self, workspace_dir: Path, input_file: str) -> Path:
-        candidate = Path(input_file).expanduser()
-        if not candidate.is_absolute():
-            candidate = workspace_dir / candidate
-
-        resolved_workspace = workspace_dir.resolve()
-        resolved_candidate = candidate.resolve()
-        try:
-            return resolved_candidate.relative_to(resolved_workspace)
-        except ValueError as exc:
-            raise RuntimeError(
-                f"Generator 阶段计划文件 `{resolved_candidate}` 不在项目目录 `{resolved_workspace}` 下，无法迁移。"
-            ) from exc
-
-    def _finalize_single_generated_plan_file(
-        self,
-        *,
-        workspace_dir: Path,
-        relative_plan_file: Path,
-    ) -> str:
-        parts = relative_plan_file.parts
-        if (
-            len(parts) != 3
-            or parts[0] != "test_case"
-            or not parts[1].startswith("aaaplanning_")
-        ):
-            return relative_plan_file.as_posix()
-
-        plan_name = parts[1].removeprefix("aaaplanning_")
-        expected_plan_file_name = f"aaa_{plan_name}.md"
-        if not plan_name or parts[2] != expected_plan_file_name:
-            return relative_plan_file.as_posix()
-
-        source_file = workspace_dir / relative_plan_file
-        target_relative_file = Path("test_case") / plan_name / expected_plan_file_name
-        target_file = workspace_dir / target_relative_file
-        if source_file.is_file():
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_file, target_file)
-            shutil.rmtree(source_file.parent)
-            return target_relative_file.as_posix()
-
-        if target_file.is_file():
-            return target_relative_file.as_posix()
-
-        raise RuntimeError(
-            f"Generator 阶段无法迁移测试计划：源文件 `{relative_plan_file.as_posix()}` 和目标文件 "
-            f"`{target_relative_file.as_posix()}` 都不存在。"
-        )
-
-    def _dedupe_strings(self, values: list[str]) -> list[str]:
-        deduplicated: list[str] = []
-        seen: set[str] = set()
-        for value in values:
-            if value in seen:
-                continue
-            seen.add(value)
-            deduplicated.append(value)
-        return deduplicated
 
     def _assert_expected_test_scripts_written(
         self,
